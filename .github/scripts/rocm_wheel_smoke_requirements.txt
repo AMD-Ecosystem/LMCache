@@ -1,0 +1,15 @@
+# Minimal dependencies for importing a ROCm wheel's native and ATOM integration
+# modules after `pip install --no-deps`. torch is not listed: a test of the
+# wheel installs the exact AMD build first and must never resolve another from
+# the wheel's metadata. numba selects a numpy it supports on each CPython.
+aiohttp
+cachetools
+msgspec
+numba
+prometheus-client>=0.18.0,<=0.24.1
+psutil
+py-cpuinfo
+pyyaml
+pyzmq>=25.0.0
+requests
+sortedcontainers
