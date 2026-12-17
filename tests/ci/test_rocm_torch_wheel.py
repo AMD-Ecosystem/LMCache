@@ -172,7 +172,11 @@ def test_torch215_workflow_builds_and_smoke_tests_each_python() -> None:
 
 def test_torch215_scripts_are_executable() -> None:
     """The container entrypoints must be runnable."""
-    for name in ("build_rocm_torch215_wheel.sh", "setup_rocm_torch_env.sh"):
+    for name in (
+        "build_rocm_torch215_wheel.sh",
+        "setup_rocm_torch_env.sh",
+        "test_rocm_wheel_on_gpu.sh",
+    ):
         assert stat.S_IMODE((SCRIPTS / name).stat().st_mode) & stat.S_IXUSR, name
 
 
@@ -195,13 +199,51 @@ def test_rocm_torch_wheels_share_one_validator() -> None:
         assert VALIDATOR.name in (ROOT / relative_path).read_text(), relative_path
 
 
-def test_smoke_test_installs_a_dependency_list_without_torch() -> None:
-    """The import test names its dependencies in one file, and never torch."""
+def _gpu_boot_step() -> tuple[dict[str, Any], dict[str, Any]]:
+    """Return the torch 2.15 workflow and the step that boots the GPU guest."""
+    workflow = _load_workflow(TORCH215_WORKFLOW)
+    job = workflow["jobs"]["test-rocm-torch215-emulated-gpu"]
+    boot = next(s for s in job["steps"] if "qemu-tool-action" in s.get("uses", ""))
+    return workflow, boot
+
+
+def test_torch215_gpu_job_runs_the_built_cp314_wheel() -> None:
+    """The guest gets the wheel the build job made, for its CPython and its GPU."""
+    workflow, boot = _gpu_boot_step()
+    job = workflow["jobs"]["test-rocm-torch215-emulated-gpu"]
+    assert job["needs"] == "build-rocm-torch215-artifacts"
+    download = next(s for s in job["steps"] if "download-artifact" in s.get("uses", ""))
+    assert download["with"]["name"] == "release-rocm-torch215-artifacts-cp314"
+
+    env = dict(line.split("=", 1) for line in boot["with"]["env"].splitlines())
+    assert env["EXPECTED_PYTHON_ABI"] == "cp314"
+    assert env["ROCM_GPU_ARCH"] in workflow["env"]["PYTORCH_ROCM_ARCH"].split(";")
+    assert boot["with"]["gpu"] == "required"
+    assert "test_rocm_wheel_on_gpu.sh" in boot["with"]["run"]
+
+
+def test_torch215_gpu_job_pins_its_stack_outside_docker_hub() -> None:
+    """The action and every guest image are pinned, and none is on Docker Hub."""
+    _, boot = _gpu_boot_step()
+    action, _, revision = boot["uses"].partition("@")
+    assert action == "sbates130272/qemu-tool-action"
+    assert re.fullmatch(r"[0-9a-f]{40}", revision)
+
+    images = [line.split(": ", 1)[1] for line in boot["with"]["fleet"].splitlines()]
+    assert len(images) == 5
+    for image in images:
+        assert image.startswith("ghcr.io/"), image
+        assert not image.endswith(":latest"), image
+
+
+def test_smoke_and_gpu_tests_share_one_dependency_list() -> None:
+    """Both tests install the same list, and it never names torch."""
     requirements = SCRIPTS / "rocm_wheel_smoke_requirements.txt"
     job = _load_workflow(TORCH215_WORKFLOW)["jobs"]["build-rocm-torch215-artifacts"]
     assert (
         requirements.name in _step(job, "Smoke-test wheel in a clean container")["run"]
     )
+    assert requirements.name in (SCRIPTS / "test_rocm_wheel_on_gpu.sh").read_text()
 
     names = [
         re.split(r"[<>=!~\[; ]", line, maxsplit=1)[0]

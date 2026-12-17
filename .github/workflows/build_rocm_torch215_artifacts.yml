@@ -7,7 +7,8 @@ name: Build ROCm Torch 2.15 Artifacts
 # as pip packages, and the upstream vLLM ROCm image is built from them. The
 # wheel is therefore built in plain ubuntu:24.04 with rocm[devel] from that
 # index, then smoke-tested in a second container that holds only what
-# `pip install torch` gives a user.
+# `pip install torch` gives a user. A second job then runs the cp314 wheel's
+# kernels on an emulated gfx1250 in a QEMU guest.
 #
 # Built on `full` PRs only; no release publishes this wheel yet.
 
@@ -135,3 +136,67 @@ jobs:
               with:
                   name: release-rocm-torch215-artifacts-${{ matrix.abi }}
                   path: dist_rocm_torch215/
+
+    # The job above proves that the wheel loads. This one runs its kernels. A
+    # QEMU guest gets an emulated gfx1250 (rocjitsu), which is the one GPU
+    # generation the emulator presents to a guest driver, and ships CPython
+    # 3.14; so it installs the cp314 wheel and copies a KV block through it.
+    # The emulation is functional: it says nothing about speed.
+    test-rocm-torch215-emulated-gpu:
+        name: Run the cp314 wheel on an emulated gfx1250
+        needs: build-rocm-torch215-artifacts
+        runs-on: ubuntu-24.04
+        timeout-minutes: 60
+        steps:
+            - name: Harden Runner
+              uses: step-security/harden-runner@20cf305ff2072d973412fa9b1e3a4f227bda3c76 # v2.14.0
+              with:
+                  disable-sudo-and-containers: false
+                  egress-policy: audit
+
+            - name: Checkout code
+              uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+
+            - name: Free disk space
+              uses: ./.github/actions/free-disk-space
+
+            - name: Fetch the cp314 wheel
+              uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+              with:
+                  name: release-rocm-torch215-artifacts-cp314
+                  path: guest/wheel
+
+            - name: Stage the test for the guest
+              run: |
+                  cp .github/scripts/test_rocm_wheel_on_gpu.sh \
+                     .github/scripts/validate_rocm_torch_wheel.py \
+                     .github/scripts/rocm_wheel_smoke_requirements.txt guest/
+
+            # The fleet is qemu-tool's default one with a single guest. Its
+            # images are named on ghcr.io, under the tags qemu-tool 4.0.0 pins.
+            - name: Boot the guest and run the wheel on its GPU
+              uses: sbates130272/qemu-tool-action@958cefee54a90b245402c94fef6266def40ef807 # v2.5.0
+              with:
+                  qemu-tool-version: "4.0.0"
+                  vm-count: 1
+                  gpu: required
+                  fleet: |
+                      qemu-ref: ghcr.io/sbates130272/batesste-ci-images-ubuntu-qemu-libvfio-user-peer-mmio:20261209.gf1eefd7-qemu.9ff9d82-vfu.9d0916c
+                      ernic-ref: ghcr.io/sbates130272/batesste-ci-images-ubuntu-rocm-ernic:20261209.gf1eefd7-ernic.2bf1d19-vfu.9d0916c
+                      rocjitsu-ref: ghcr.io/sbates130272/batesste-ci-images-ubuntu-rocm-rocjitsu:20261209.gf1eefd7-rocjitsu.c1beef0
+                      sdxi-image: ghcr.io/sbates130272/batesste-ci-images-ubuntu-rocm-sdxi:20261209.gf1eefd7-sdxi.fc99487
+                      backing-ref: ghcr.io/sbates130272/qemu-tool-qcow-images:rocm-golden-20261215.g22926c9
+                  copy: |
+                      guest:lmcache-wheel-test
+                  env: |
+                      ROCM_GPU_ARCH=gfx1250
+                      ROCM_WHEEL_INDEX=${{ env.ROCM_WHEEL_INDEX }}
+                      PYTORCH_ROCM_ARCH=${{ env.PYTORCH_ROCM_ARCH }}
+                      EXPECTED_TORCH_VERSION=${{ env.EXPECTED_TORCH_VERSION }}
+                      EXPECTED_TORCH_GIT_VERSION=${{ env.EXPECTED_TORCH_GIT_VERSION }}
+                      EXPECTED_HIP_VERSION=${{ env.EXPECTED_HIP_VERSION }}
+                      EXPECTED_ROCM_VERSION=${{ env.EXPECTED_ROCM_VERSION }}
+                      EXPECTED_CXX11_ABI=${{ env.EXPECTED_CXX11_ABI }}
+                      EXPECTED_PYTHON_ABI=cp314
+                      EXPECTED_WHEEL_TAG=cp314-cp314-${{ env.MANYLINUX_PLATFORM }}
+                  run: ./test_rocm_wheel_on_gpu.sh wheel
