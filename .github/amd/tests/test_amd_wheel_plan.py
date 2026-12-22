@@ -268,3 +268,106 @@ def test_select_command_reads_the_files_and_the_remote_listing(tmp_path: Path) -
         "feature/x",
         "dev",
     ]
+
+
+def test_pins_are_the_text_the_workflow_file_holds(tmp_path: Path) -> None:
+    """A pin reaches the build as written, as it does in the branch's own runs."""
+    workflow = WORKFLOW.replace(
+        '    EXPECTED_CXX11_ABI: "1"\n',
+        '    EXPECTED_CXX11_ABI: "1"\n'
+        "    A_FLAG: true\n"
+        "    AN_EMPTY_PIN:\n"
+        "    A_LEADING_ZERO: 010\n",
+    )
+
+    result = plan.plan_wheels(_source(tmp_path, workflow), "v0.5.9", ".dev0")
+
+    assert result.env["A_FLAG"] == "true"
+    assert result.env["AN_EMPTY_PIN"] == ""
+    assert result.env["A_LEADING_ZERO"] == "010"
+    assert result.env["EXPECTED_CXX11_ABI"] == "1"
+
+
+def test_slug_tells_any_two_branches_apart() -> None:
+    """One branch's artifact name is never another's, nor the start of it."""
+    assert plan.artifact_slug("for-upstream/ci/wheels") == "for-upstream+ci+wheels"
+    assert plan.artifact_slug("a/b") != plan.artifact_slug("a-b")
+    longer = plan.artifact_slug("for-upstream/ci/wheels-v2")
+    assert not longer.startswith(plan.artifact_slug("for-upstream/ci/wheels") + "+")
+
+
+@pytest.mark.parametrize(
+    "name", ["two words", "a;b", "$(id)", "-flag", "a/../b", "a+b", "a|b", "a*", ""]
+)
+def test_slug_refuses_a_name_that_is_not_a_plain_branch_name(name: str) -> None:
+    """Names reach artifact names and shell words, so only plain ones pass."""
+    with pytest.raises(ValueError, match="not a branch name"):
+        plan.artifact_slug(name)
+
+
+def test_slug_command_writes_a_step_output_or_an_error() -> None:
+    """The workflow appends the output as is, and stops on a refused name."""
+    command = [sys.executable, str(SCRIPT), "slug"]
+    good = subprocess.run(
+        [*command, "for-upstream/ci/wheels"], capture_output=True, text=True
+    )
+    assert good.returncode == 0
+    assert good.stdout == "slug=for-upstream+ci+wheels\n"
+
+    bad = subprocess.run([*command, "a|b"], capture_output=True, text=True)
+    assert bad.returncode != 0
+    assert bad.stdout == ""
+    assert "::error::" in bad.stderr and "not a branch name" in bad.stderr
+
+
+def test_select_leaves_out_a_prefix_match_that_is_not_a_plain_name() -> None:
+    """A name nobody listed is reported and skipped; the night goes on."""
+    heads = [*HEADS, "for-upstream/a|b", "for-upstream/$(id)"]
+
+    chosen = plan.select_branches(["for-upstream/*"], heads, "for-upstream/wheels")
+
+    assert chosen.branches == ["for-upstream/a", "for-upstream/b/c"]
+    assert chosen.refused == ["for-upstream/$(id)", "for-upstream/a|b"]
+
+
+def test_select_needs_a_plain_wheels_branch() -> None:
+    """The wheels branch is built and published, so its name has to pass too."""
+    with pytest.raises(ValueError, match="not a branch name"):
+        plan.select_branches(["dev"], [*HEADS, "wheels|x"], "wheels|x")
+
+
+def test_select_command_reads_one_branch_per_line_of_the_listing(
+    tmp_path: Path,
+) -> None:
+    """Only a newline ends a name; an odd name is one warning, not a crash."""
+    odd = "for-upstream/a\u2028b"
+    listing = tmp_path / "heads.txt"
+    listing.write_text(
+        "".join(f"{'0' * 40}\trefs/heads/{name}\n" for name in [*HEADS, odd])
+    )
+    names = tmp_path / "nightly-branches.txt"
+    names.write_text("for-upstream/*\n")
+    wheels = tmp_path / "wheels-branch.txt"
+    wheels.write_text("for-upstream/wheels\n")
+
+    done = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT),
+            "select",
+            "--list",
+            str(names),
+            "--wheels-branch-file",
+            str(wheels),
+            "--heads",
+            str(listing),
+        ],
+        capture_output=True,
+        text=True,
+    )
+
+    assert done.returncode == 0, done.stderr
+    outputs = dict(line.split("=", 1) for line in done.stdout.splitlines())
+    assert json.loads(outputs["branches"]) == ["for-upstream/a", "for-upstream/b/c"]
+    assert done.stderr.count("::warning::") == 1
+    assert "is not built" in done.stderr
