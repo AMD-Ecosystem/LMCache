@@ -46,7 +46,8 @@ Once upstream merges a change it comes back through `dev`, and the
 The `AMD ROCm Wheels` workflow builds LMCache's ROCm wheels from a
 `for-upstream/` branch and tests them, first by importing them in a clean
 container and then by running their kernels on an emulated AMD GPU in a QEMU
-guest. To build and test a branch:
+guest. The `AMD Nightly` workflow runs it once a night on every
+`for-upstream/` branch. To build and test a branch before then:
 
 ```bash
 gh workflow run amd-rocm-wheels.yml -f ref=<branch with the change>

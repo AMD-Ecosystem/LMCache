@@ -1,0 +1,7 @@
+# Branches of this repository that the AMD Nightly workflow builds and tests
+# besides the wheels branch, one per line. The copy on the default branch is
+# the one that is read. A line ending in /* stands for every branch under
+# that prefix. See .github/amd/docs/amd-ci.md.
+dev
+# Every branch being prepared for upstream LMCache.
+for-upstream/*

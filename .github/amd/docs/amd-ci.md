@@ -2,9 +2,10 @@
 
 This is for maintainers of AMD's fork of LMCache, `AMD-Ecosystem/LMCache`. It
 covers the branches, the `AMD ROCm Wheels` workflow
-([`amd-rocm-wheels.yml`](../../workflows/amd-rocm-wheels.yml)) and the
-repository settings the fork needs. The fork's front page is
-[`.github/README.md`](../../README.md).
+([`amd-rocm-wheels.yml`](../../workflows/amd-rocm-wheels.yml)), the
+`AMD Nightly` workflow ([`amd-nightly.yml`](../../workflows/amd-nightly.yml))
+that runs it on every branch, and the repository settings the fork needs. The
+fork's front page is [`.github/README.md`](../../README.md).
 
 ## Branches
 
@@ -33,8 +34,8 @@ the same merge is then due again.
 [`.github/amd/wheels-branch.txt`](../wheels-branch.txt) names one branch,
 today `for-upstream/ci/rocm-emulated-gpu-test`. It is the branch that
 `AMD ROCm Wheels` builds when it is given no ref, which is what a pull request
-into `dev-amd` does. It has to be able to build ROCm wheels: a run that finds
-it cannot fails instead of skipping it.
+into `dev-amd` does, and that the nightly always builds. It has to be able to
+build ROCm wheels: a run that finds it cannot fails instead of skipping it.
 
 To change it, put the other branch's name in the file by pull request into
 `dev-amd`. Once upstream has the ROCm 10.2 wheel build the name becomes `dev`.
@@ -99,13 +100,52 @@ Every branch this workflow builds is trusted as much as `dev-amd`: the build
 runs the branch's own scripts. It has no secret and a read-only token, but
 only start a run on a branch whose contents you would merge.
 
+## What the nightly does
+
+`AMD Nightly` runs once a night, at 09:17 UTC, and from the "Run workflow"
+button. Its jobs:
+
+1. **Select the branches.** Reads
+   [`.github/amd/nightly-branches.txt`](../nightly-branches.txt) and
+   `wheels-branch.txt` from the default branch and resolves them against the
+   repository's branches.
+2. **Wheels branch.** One call of `AMD ROCm Wheels` on the wheels branch.
+3. **`<branch>`.** One call of `AMD ROCm Wheels` on each other branch the list
+   selects.
+
+Every branch is built as it is that night: upstream's `dev` plus that
+branch's one change. Nothing merges two branches into one build.
+
+All wheels of one night carry one version, `X.Y.(Z+1).dev<YYYYMMDD>+<local>`,
+with the UTC date the run started.
+
+The run fails when the wheels branch does not pass, or when another branch
+that can build ROCm wheels does not pass. A branch that cannot build them is
+skipped with a notice and does not fail the run. That is `dev` today:
+upstream does not have the ROCm 10.2 wheel build yet. The skip ends by itself
+once it does.
+
+### Adding a branch
+
+Add its name on a line of `nightly-branches.txt` on `dev-amd`. Names may hold
+letters, digits, `.`, `_`, `-` and `/`. A listed branch that does not exist is
+skipped with a warning.
+
+A line ending in `/*` stands for every branch under that prefix. The list has
+`for-upstream/*`, so a branch pushed as `for-upstream/<name>` is built and
+tested the same night with no change to the list. Anyone who can push a
+branch under a listed prefix can therefore have it built; see the note on
+trust above. At most twelve branches are built in one run besides the wheels
+branch, and the run fails when the list selects more.
+
 ## Repository settings
 
 | Setting | Value | Why |
 | --- | --- | --- |
 | Default branch | `dev-amd` | GitHub runs scheduled workflows from the default branch only, shows its `.github/README.md` on the front page, and offers it as the base of a new pull request. |
 | Branch protection on `dev-amd` | Pull request required, linear history not required | See [Branches](#branches). |
-| Actions | Enabled | Workflows are off in a fork until an administrator enables them on the Actions tab. |
+| Actions | Enabled, and the `AMD Nightly` schedule enabled | Workflows are off in a fork until an administrator enables them on the Actions tab. GitHub also switches a schedule off after 60 days without activity in the repository. |
+| Variable `AMD_NIGHTLY_ENABLED` | `true` | The nightly checks it on a scheduled run. A fork of this fork has the same default branch and would otherwise run the schedule too. A run started by hand does not need it. |
 
 Upstream's scheduled workflows have no check for the repository they run in.
 Once Actions is enabled they run in the fork every night, where they either
@@ -151,10 +191,22 @@ request into one runs it.
 
 ## Running one branch by hand
 
+For the wheel workflow alone:
+
 ```bash
 gh workflow run amd-rocm-wheels.yml -f ref=<branch with the change>
 ```
 
 Both inputs are optional. Without `ref` the workflow builds the wheels
 branch; `version-suffix`, as `.devN`, replaces the `.dev0` of the version.
-GitHub offers the workflow once its file is on the default branch.
+
+For the nightly on chosen branches:
+
+```bash
+gh workflow run amd-nightly.yml -f branches="for-upstream/<name> dev"
+```
+
+`branches` is a list separated by spaces and replaces `nightly-branches.txt`
+for that run. The wheels branch is built as well, whatever the list holds.
+
+GitHub offers a workflow this way once its file is on the default branch.

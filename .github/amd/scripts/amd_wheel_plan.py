@@ -9,9 +9,14 @@ CPython versions and under which version.
 Usage:
     amd_wheel_plan.py plan --source DIR --latest-tag vX.Y.Z \
         [--version-suffix .devN]
+    amd_wheel_plan.py select --list FILE --wheels-branch-file FILE \
+        --heads FILE [--branches "NAME ..."]
 
-``plan`` prints one ``name=value`` line per step output, for GITHUB_OUTPUT:
-``buildable``, ``missing``, ``env``, ``matrix``, ``gpu_abi`` and ``version``.
+Each command prints one ``name=value`` line per step output, for
+GITHUB_OUTPUT. ``plan`` prints ``buildable``, ``missing``, ``env``,
+``matrix``, ``gpu_abi`` and ``version``. ``select`` resolves a nightly's
+branch list against ``git ls-remote --heads`` output and prints
+``wheels_branch`` and ``branches``.
 """
 
 # Standard
@@ -123,6 +128,80 @@ def plan_wheels(source: Path, latest_tag: str, suffix: str) -> WheelPlan:
     return WheelPlan(True, [], env, matrix, gpu_abi, version)
 
 
+# The most branches one nightly builds besides the wheels branch.
+MAX_BRANCHES = 12
+
+# A branch name as it may appear in an artifact name and in a shell word.
+_BRANCH_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)*")
+
+
+@dataclass(frozen=True)
+class BranchSelection:
+    """The branches a nightly builds besides the wheels branch.
+
+    Attributes:
+        branches: The branches to build, in the order they were listed.
+        absent: Listed names that are not branches of the repository.
+    """
+
+    branches: list[str]
+    absent: list[str]
+
+
+def select_branches(
+    patterns: list[str], heads: list[str], wheels_branch: str
+) -> BranchSelection:
+    """Resolve a list of branch names and prefixes against the repository.
+
+    Args:
+        patterns: Branch names, or ``<prefix>/*`` for every branch under a
+            prefix.
+        heads: The names of the repository's branches.
+        wheels_branch: The wheels branch, which is left out of the result
+            because the nightly builds it in a job of its own.
+
+    Returns:
+        The branches to build, each once, and the listed names that do not
+        exist. A prefix that matches nothing is not reported.
+
+    Raises:
+        ValueError: If a pattern is not a plain branch name, if the wheels
+            branch does not exist, or if more than ``MAX_BRANCHES`` branches
+            are selected.
+    """
+    if wheels_branch not in heads:
+        raise ValueError(f"the wheels branch {wheels_branch!r} does not exist")
+
+    branches: list[str] = []
+    absent: list[str] = []
+    for pattern in patterns:
+        prefix = pattern.removesuffix("/*")
+        if _BRANCH_NAME.fullmatch(prefix) is None:
+            raise ValueError(f"not a branch name: {pattern!r}")
+        if pattern.endswith("/*"):
+            matches = sorted(name for name in heads if name.startswith(prefix + "/"))
+        elif pattern in heads:
+            matches = [pattern]
+        else:
+            matches = []
+            absent.append(pattern)
+        for name in matches:
+            if name != wheels_branch and name not in branches:
+                branches.append(name)
+    if len(branches) > MAX_BRANCHES:
+        raise ValueError(
+            f"{len(branches)} branches selected; one run builds at most "
+            f"{MAX_BRANCHES} besides the wheels branch"
+        )
+    return BranchSelection(branches, absent)
+
+
+def _names(text: str) -> list[str]:
+    """Return the entries of a list file: its lines, without comments."""
+    lines = (line.strip() for line in text.splitlines())
+    return [line for line in lines if line and not line.startswith("#")]
+
+
 def main(argv: list[str]) -> int:
     """Run the command line in ``argv`` and return the exit status."""
     parser = argparse.ArgumentParser(
@@ -133,7 +212,26 @@ def main(argv: list[str]) -> int:
     plan.add_argument("--source", type=Path, required=True)
     plan.add_argument("--latest-tag", required=True)
     plan.add_argument("--version-suffix", default=".dev0")
+    select = commands.add_parser("select", help="choose a nightly's branches")
+    select.add_argument("--list", type=Path, required=True)
+    select.add_argument("--wheels-branch-file", type=Path, required=True)
+    select.add_argument("--heads", type=Path, required=True)
+    select.add_argument("--branches", default="")
     args = parser.parse_args(argv)
+
+    if args.command == "select":
+        patterns = args.branches.split() or _names(args.list.read_text())
+        heads = [
+            line.split("refs/heads/", 1)[1]
+            for line in args.heads.read_text().splitlines()
+        ]
+        (wheels_branch,) = _names(args.wheels_branch_file.read_text())
+        chosen = select_branches(patterns, heads, wheels_branch)
+        for name in chosen.absent:
+            print(f"::warning::{name} is listed but is not a branch", file=sys.stderr)
+        print(f"wheels_branch={wheels_branch}")
+        print(f"branches={json.dumps(chosen.branches)}")
+        return 0
 
     result = plan_wheels(args.source, args.latest_tag, args.version_suffix)
     print(f"buildable={str(result.buildable).lower()}")

@@ -1,0 +1,100 @@
+name: AMD Nightly
+
+# AMD fork only; see .github/amd/docs/amd-ci.md.
+#
+# Once a night, and from the "Run workflow" button: builds and tests the ROCm
+# wheels of the wheels branch and of every other branch listed in
+# .github/amd/nightly-branches.txt, each as upstream's `dev` plus that one
+# change.
+
+on:
+    # After upstream's own nightly, which starts at 07:30 UTC.
+    schedule:
+        - cron: "17 9 * * *"
+    workflow_dispatch:
+        inputs:
+            branches:
+                description: >-
+                    Branches to build besides the wheels branch, separated by
+                    spaces. Empty reads nightly-branches.txt.
+                type: string
+                default: ""
+
+defaults:
+    run:
+        shell: bash
+
+permissions:
+    contents: read
+
+concurrency:
+    group: amd-nightly
+    cancel-in-progress: false
+
+jobs:
+    # A fork of this fork has dev-amd as its default branch too, and would run
+    # this schedule. The variable keeps the nightly to the repository that
+    # sets it; a run started by hand does not need it.
+    select:
+        name: Select the branches
+        if: github.event_name != 'schedule' || vars.AMD_NIGHTLY_ENABLED == 'true'
+        runs-on: ubuntu-24.04
+        timeout-minutes: 10
+        outputs:
+            wheels-branch: ${{ steps.select.outputs.wheels_branch }}
+            branches: ${{ steps.select.outputs.branches }}
+            version-suffix: ${{ steps.select.outputs.version_suffix }}
+        steps:
+            - name: Harden Runner
+              uses: step-security/harden-runner@20cf305ff2072d973412fa9b1e3a4f227bda3c76 # v2.14.0
+              with:
+                  egress-policy: audit
+
+            - name: Checkout code
+              uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+              with:
+                  persist-credentials: false
+
+            - name: Setup Python
+              uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+              with:
+                  python-version: "3.12"
+
+            - name: Resolve the branch list
+              id: select
+              env:
+                  BRANCHES: ${{ inputs.branches }}
+              run: |
+                  set -euo pipefail
+                  python -m pip install --quiet "pyyaml>=6,<7"
+                  git ls-remote --heads origin > "${RUNNER_TEMP}/heads.txt"
+                  python .github/amd/scripts/amd_wheel_plan.py select \
+                    --list .github/amd/nightly-branches.txt \
+                    --wheels-branch-file .github/amd/wheels-branch.txt \
+                    --heads "${RUNNER_TEMP}/heads.txt" \
+                    --branches "${BRANCHES}" | tee select.txt
+                  cat select.txt >> "$GITHUB_OUTPUT"
+                  # One date for every wheel of the night, whenever its job starts.
+                  echo "version_suffix=.dev$(date -u +%Y%m%d)" >> "$GITHUB_OUTPUT"
+
+    wheels:
+        name: Wheels branch
+        needs: select
+        uses: ./.github/workflows/amd-rocm-wheels.yml
+        with:
+            ref: ${{ needs.select.outputs.wheels-branch }}
+            version-suffix: ${{ needs.select.outputs.version-suffix }}
+            required: true
+
+    branches:
+        name: ${{ matrix.branch }}
+        needs: select
+        if: needs.select.outputs.branches != '[]'
+        strategy:
+            fail-fast: false
+            matrix:
+                branch: ${{ fromJSON(needs.select.outputs.branches) }}
+        uses: ./.github/workflows/amd-rocm-wheels.yml
+        with:
+            ref: ${{ matrix.branch }}
+            version-suffix: ${{ needs.select.outputs.version-suffix }}

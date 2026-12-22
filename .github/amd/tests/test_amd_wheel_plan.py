@@ -162,3 +162,109 @@ def test_plan_command_writes_step_outputs(tmp_path: Path) -> None:
     assert outputs["version"] == "0.5.10.dev20261222+rocm10.2.0.torch2.15"
     assert json.loads(outputs["env"])["BUILD_IMAGE"] == "ubuntu:24.04"
     assert [leg["abi"] for leg in json.loads(outputs["matrix"])] == ["cp312", "cp314"]
+
+
+HEADS = [
+    "dev",
+    "dev-amd",
+    "feature/x",
+    "for-upstream/a",
+    "for-upstream/b/c",
+    "for-upstream/wheels",
+]
+
+
+def test_select_takes_listed_names_and_prefixes_but_not_the_wheels_branch() -> None:
+    """The wheels branch has a job of its own and is never built twice."""
+    chosen = plan.select_branches(
+        ["dev", "for-upstream/*"], HEADS, "for-upstream/wheels"
+    )
+
+    assert chosen.branches == ["dev", "for-upstream/a", "for-upstream/b/c"]
+    assert chosen.absent == []
+
+
+def test_select_reports_a_listed_branch_that_does_not_exist() -> None:
+    """A stale name is reported and the rest is built; an empty prefix is fine."""
+    chosen = plan.select_branches(
+        ["gone", "dev", "nothing-here/*"], HEADS, "for-upstream/wheels"
+    )
+
+    assert chosen.branches == ["dev"]
+    assert chosen.absent == ["gone"]
+
+
+def test_select_builds_a_branch_once() -> None:
+    """A branch named and also matched by a prefix is one build."""
+    chosen = plan.select_branches(
+        ["for-upstream/a", "for-upstream/*", "for-upstream/a"],
+        HEADS,
+        "for-upstream/wheels",
+    )
+
+    assert chosen.branches == ["for-upstream/a", "for-upstream/b/c"]
+
+
+def test_select_refuses_more_branches_than_one_run_builds() -> None:
+    """A prefix that grew past the limit fails the run instead of dropping some."""
+    heads = ["wheels", *(f"for-upstream/{n}" for n in range(plan.MAX_BRANCHES + 1))]
+
+    with pytest.raises(ValueError, match="at most"):
+        plan.select_branches(["for-upstream/*"], heads, "wheels")
+
+
+@pytest.mark.parametrize("name", ["two words", "a;b", "$(id)", "-flag", "a/../b"])
+def test_select_refuses_a_name_that_is_not_a_plain_branch_name(name: str) -> None:
+    """Names reach artifact names and shell words, so only plain ones pass."""
+    with pytest.raises(ValueError, match="not a branch name"):
+        plan.select_branches([name], HEADS, "for-upstream/wheels")
+
+
+def test_select_needs_the_wheels_branch_to_exist() -> None:
+    """The one branch that has to build cannot be missing."""
+    with pytest.raises(ValueError, match="does not exist"):
+        plan.select_branches(["dev"], HEADS, "for-upstream/renamed")
+
+
+def test_select_command_reads_the_files_and_the_remote_listing(tmp_path: Path) -> None:
+    """The nightly feeds it the two list files and `git ls-remote --heads`."""
+    listing = tmp_path / "heads.txt"
+    listing.write_text("".join(f"{'0' * 40}\trefs/heads/{name}\n" for name in HEADS))
+    names = tmp_path / "nightly-branches.txt"
+    names.write_text("# comment\n\ndev\nfor-upstream/*\n")
+    wheels = tmp_path / "wheels-branch.txt"
+    wheels.write_text("# comment\nfor-upstream/wheels\n")
+
+    def run(*extra: str) -> dict[str, str]:
+        done = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPT),
+                "select",
+                "--list",
+                str(names),
+                "--wheels-branch-file",
+                str(wheels),
+                "--heads",
+                str(listing),
+                *extra,
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        return dict(line.split("=", 1) for line in done.stdout.splitlines())
+
+    outputs = run()
+    assert outputs["wheels_branch"] == "for-upstream/wheels"
+    assert json.loads(outputs["branches"]) == [
+        "dev",
+        "for-upstream/a",
+        "for-upstream/b/c",
+    ]
+
+    # A run started by hand can name the branches instead of the file.
+    assert json.loads(run("--branches", "feature/x dev")["branches"]) == [
+        "feature/x",
+        "dev",
+    ]
