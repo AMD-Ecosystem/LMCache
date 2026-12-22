@@ -103,11 +103,14 @@ unless the run is given a `version-suffix`. `<local>` is the label the
 branch's workflow gives the wheel, today `rocm10.2.0.torch2.15`.
 
 The build image is the one the branch's workflow names, `ubuntu:24.04` today.
-The fork has no Docker Hub login, and Docker Hub turns away anonymous pulls
-from hosted runners often enough to fail a run, so an official image is
-pulled from Docker's copy on Amazon ECR Public instead. The guest job still
-makes one anonymous pull from Docker Hub: qemu-tool builds a small helper
-image from `alpine` on the runner.
+The fork has no registry login, and each registry that serves that image
+turns away anonymous pulls from hosted runners at times: Docker Hub did on
+2026-12-16 and Amazon ECR Public on 2026-12-22. So the build tries Google's
+mirror of Docker Hub, Docker's copy on ECR Public and Docker Hub itself in
+turn, for three rounds at most, and runs the first copy it gets. The three
+serve the same image. The guest job still makes one anonymous pull from
+Docker Hub that has no such fallback: qemu-tool builds a small helper image
+from `alpine` on the runner.
 
 Every branch this workflow builds is trusted as much as `dev-amd`: the build
 runs the branch's own scripts. It has no secret and a read-only token, but
