@@ -29,7 +29,7 @@ on:
                 description: Whether the branch could build ROCm wheels.
                 value: ${{ jobs.plan.outputs.buildable }}
             slug:
-                description: The branch name as it appears in artifact names.
+                description: The branch name as artifact names hold it, with each "/" as "+".
                 value: ${{ jobs.plan.outputs.slug }}
             version:
                 description: The version of the wheels.
@@ -98,18 +98,36 @@ jobs:
               with:
                   persist-credentials: false
 
+            - name: Setup Python
+              uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+              with:
+                  python-version: "3.12"
+
+            - name: Install the plan script's dependency
+              run: python -m pip install --quiet "pyyaml>=6,<7"
+
+            # Without a ref the wheels branch is built. The wheels branch has
+            # to build however it was named, so a run that cannot build it
+            # fails and does not skip. The slug is the branch name as artifact
+            # names hold it; a name that cannot be one stops the run here.
             - name: Choose the branch
               id: branch
               env:
                   REF: ${{ inputs.ref }}
+                  REQUIRED: ${{ inputs.required }}
               run: |
                   set -euo pipefail
-                  ref="${REF}"
-                  if [ -z "${ref}" ]; then
-                    ref=$(grep -v '^#' .github/amd/wheels-branch.txt | grep -m 1 .)
+                  wheels_branch=$(grep -v '^#' .github/amd/wheels-branch.txt | grep -m 1 .)
+                  ref="${REF:-${wheels_branch}}"
+                  required="${REQUIRED:-false}"
+                  if [ "${ref}" = "${wheels_branch}" ]; then
+                    required=true
                   fi
-                  echo "ref=${ref}" >> "$GITHUB_OUTPUT"
-                  echo "slug=${ref//\//-}" >> "$GITHUB_OUTPUT"
+                  {
+                    python .github/amd/scripts/amd_wheel_plan.py slug "${ref}"
+                    echo "ref=${ref}"
+                    echo "required=${required}"
+                  } >> "$GITHUB_OUTPUT"
 
             - name: Check out the branch
               uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
@@ -118,21 +136,14 @@ jobs:
                   path: src
                   persist-credentials: false
 
-            - name: Setup Python
-              uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
-              with:
-                  python-version: "3.12"
-
-            # Without a ref the wheels branch is built, and it has to build.
             - name: Plan the build
               id: plan
               env:
                   BRANCH: ${{ steps.branch.outputs.ref }}
-                  REQUIRED: ${{ inputs.required || !inputs.ref }}
+                  REQUIRED: ${{ steps.branch.outputs.required }}
                   VERSION_SUFFIX: ${{ inputs.version-suffix || '.dev0' }}
               run: |
                   set -euo pipefail
-                  python -m pip install --quiet "pyyaml>=6,<7"
                   latest_tag=$(git ls-remote --tags --refs \
                       "https://github.com/${UPSTREAM_REPOSITORY}.git" 'v[0-9]*' \
                     | sed 's#.*refs/tags/##' \
@@ -231,7 +242,9 @@ jobs:
             - name: Upload the wheel
               uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
               with:
-                  name: amd-rocm-wheels-${{ needs.plan.outputs.slug }}-${{ matrix.abi }}
+                  # "+" joins the parts: the slug holds none between them, so
+                  # a pattern for one branch's wheels matches no other's.
+                  name: amd-rocm-wheels+${{ needs.plan.outputs.slug }}+${{ matrix.abi }}
                   path: dist_rocm_torch215/*.whl
                   if-no-files-found: error
 
@@ -263,7 +276,7 @@ jobs:
             - name: Fetch the wheel for the guest's CPython
               uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
               with:
-                  name: amd-rocm-wheels-${{ needs.plan.outputs.slug }}-${{ needs.plan.outputs.gpu_abi }}
+                  name: amd-rocm-wheels+${{ needs.plan.outputs.slug }}+${{ needs.plan.outputs.gpu_abi }}
                   path: guest/wheel
 
             - name: Stage the branch's test for the guest
@@ -272,8 +285,10 @@ jobs:
                      .github/scripts/validate_rocm_torch_wheel.py \
                      .github/scripts/rocm_wheel_smoke_requirements.txt guest/
 
-            # qemu-tool's default fleet with a single guest. Its images are
-            # named on ghcr.io, under the tags qemu-tool 4.0.0 pins.
+            # qemu-tool's default fleet with a single guest. The guest image
+            # and the emulator images are named on ghcr.io, under the tags
+            # qemu-tool 4.0.0 pins. qemu-tool also builds one small helper
+            # image on the runner, from Docker Hub's alpine.
             - name: Boot the guest and run the wheel on its GPU
               uses: sbates130272/qemu-tool-action@958cefee54a90b245402c94fef6266def40ef807 # v2.5.0
               with:

@@ -7,11 +7,15 @@ says whether it can build ROCm wheels and, if so, with which pins, for which
 CPython versions and under which version.
 
 Usage:
+    amd_wheel_plan.py slug BRANCH
     amd_wheel_plan.py plan --source DIR --latest-tag vX.Y.Z \
         [--version-suffix .devN]
 
-``plan`` prints one ``name=value`` line per step output, for GITHUB_OUTPUT:
-``buildable``, ``missing``, ``env``, ``matrix``, ``gpu_abi`` and ``version``.
+Each command prints one ``name=value`` line per step output, for
+GITHUB_OUTPUT. ``slug`` prints ``slug``, the branch name as artifact names
+hold it. ``plan`` prints ``buildable``, ``missing``, ``env``, ``matrix``,
+``gpu_abi`` and ``version``. A value the script refuses is reported as an
+``::error::`` line on stderr, with exit status 1.
 """
 
 # Standard
@@ -46,6 +50,10 @@ GPU_FILE = SCRIPTS / "test_rocm_wheel_on_gpu.sh"
 # The CPython of the emulated-GPU guest, which decides the wheel it can run.
 GPU_ABI = "cp314"
 
+# A plain branch name: one that can be a shell word and, with each "/" as
+# "+", part of an artifact name.
+_BRANCH_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)*")
+
 
 @dataclass(frozen=True)
 class WheelPlan:
@@ -67,6 +75,26 @@ class WheelPlan:
     matrix: list[dict[str, str]]
     gpu_abi: str
     version: str
+
+
+def artifact_slug(branch: str) -> str:
+    """Return a branch name as artifact names hold it.
+
+    Args:
+        branch: A plain branch name: parts of letters, digits, ``.``, ``_``
+            and ``-``, each starting with a letter or a digit, joined by ``/``.
+
+    Returns:
+        The name with each ``/`` as ``+``. A plain name holds no ``+``, so two
+        branches never share a slug, and no slug followed by ``+`` is the
+        start of another.
+
+    Raises:
+        ValueError: If ``branch`` is not a plain branch name.
+    """
+    if _BRANCH_NAME.fullmatch(branch) is None:
+        raise ValueError(f"not a branch name this workflow can build: {branch!r}")
+    return branch.replace("/", "+")
 
 
 def dev_version(latest_tag: str, suffix: str, local: str) -> str:
@@ -111,10 +139,13 @@ def plan_wheels(source: Path, latest_tag: str, suffix: str) -> WheelPlan:
     if missing:
         return WheelPlan(False, missing, {}, [], "", "")
 
-    workflow = yaml.safe_load((source / BUILD_WORKFLOW).read_text())
-    env = {name: str(value) for name, value in workflow["env"].items()}
+    # Every scalar as the text the file holds. A pin then reaches the build
+    # as it does in the branch's own runs, where `true` is "true" and an empty
+    # value is "", not what Python makes of YAML's types.
+    workflow = yaml.load((source / BUILD_WORKFLOW).read_text(), Loader=yaml.BaseLoader)
+    env = dict(workflow["env"])
     matrix = [
-        {"python": str(leg["python"]), "abi": str(leg["abi"])}
+        {"python": leg["python"], "abi": leg["abi"]}
         for leg in workflow["jobs"][BUILD_JOB]["strategy"]["matrix"]["include"]
     ]
     has_gpu_wheel = any(leg["abi"] == GPU_ABI for leg in matrix)
@@ -129,11 +160,26 @@ def main(argv: list[str]) -> int:
         description="Plan a ROCm wheel build for the AMD fork's workflows."
     )
     commands = parser.add_subparsers(dest="command", required=True)
+    slug = commands.add_parser("slug", help="name a branch for artifact names")
+    slug.add_argument("branch")
     plan = commands.add_parser("plan", help="plan the wheel build of a checkout")
     plan.add_argument("--source", type=Path, required=True)
     plan.add_argument("--latest-tag", required=True)
     plan.add_argument("--version-suffix", default=".dev0")
     args = parser.parse_args(argv)
+
+    try:
+        return _run(args)
+    except ValueError as error:
+        print(f"::error::{error}", file=sys.stderr)
+        return 1
+
+
+def _run(args: argparse.Namespace) -> int:
+    """Run one parsed command and return the exit status."""
+    if args.command == "slug":
+        print(f"slug={artifact_slug(args.branch)}")
+        return 0
 
     result = plan_wheels(args.source, args.latest_tag, args.version_suffix)
     print(f"buildable={str(result.buildable).lower()}")

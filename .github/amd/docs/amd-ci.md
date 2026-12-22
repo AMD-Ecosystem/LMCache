@@ -34,10 +34,12 @@ the same merge is then due again.
 today `for-upstream/ci/rocm-emulated-gpu-test`. It is the branch that
 `AMD ROCm Wheels` builds when it is given no ref, which is what a pull request
 into `dev-amd` does. It has to be able to build ROCm wheels: a run that finds
-it cannot fails instead of skipping it.
+it cannot fails instead of skipping it, whether the run was given no ref or
+this branch by name.
 
 To change it, put the other branch's name in the file by pull request into
-`dev-amd`. Once upstream has the ROCm 10.2 wheel build the name becomes `dev`.
+`dev-amd`. The name becomes `dev` once upstream has both changes this branch
+holds: the ROCm 10.2 wheel build and the emulated-GPU test.
 
 ## Setting the fork up
 
@@ -65,7 +67,7 @@ It builds LMCache's ROCm wheels from one branch and tests them. Its jobs:
    into a second container that holds only PyTorch and runs the branch's
    `validate_rocm_torch_wheel.py` there, which imports the native extensions
    and checks the ABI. The wheel is the artifact
-   `amd-rocm-wheels-<branch>-<abi>`, with each `/` of the branch as `-`.
+   `amd-rocm-wheels+<branch>+<abi>`, with each `/` of the branch as `+`.
 3. **Emulated gfx1250.** Boots a QEMU guest with
    [qemu-tool-action](https://github.com/sbates130272/qemu-tool-action), whose
    rocjitsu device presents an emulated gfx1250 to the guest's `amdgpu`
@@ -80,9 +82,19 @@ at.
 
 A branch that lacks one of the files the build runs cannot build ROCm wheels.
 It is skipped with a notice that names the files, and the run succeeds. The
-wheels branch is the exception: the run fails. A branch that has the build
-but not `test_rocm_wheel_on_gpu.sh`, or builds no cp314 wheel, is built and
-import-tested, and the guest is not booted.
+wheels branch is the exception: the run fails. The files are `BUILD_FILES` in
+[`amd_wheel_plan.py`](../scripts/amd_wheel_plan.py). One of them,
+`rocm_wheel_smoke_requirements.txt`, is not part of upstream's wheel-build
+change: it arrives with the emulated-GPU change. A branch that holds the
+wheel build alone is therefore skipped as well.
+
+A branch that has every build file but not `test_rocm_wheel_on_gpu.sh`, or
+that builds no cp314 wheel, is built and import-tested, and the guest is not
+booted.
+
+A branch name has to be plain to be built: parts of letters, digits, `.`, `_`
+and `-`, joined by `/`. The name becomes part of artifact names and of shell
+commands, and a run given any other name fails in its first job.
 
 The wheels are versioned `X.Y.(Z+1).devN+<local>`. `X.Y.Z` is upstream's
 newest stable release tag, read from `LMCache/LMCache` when the run starts,
@@ -93,7 +105,9 @@ branch's workflow gives the wheel, today `rocm10.2.0.torch2.15`.
 The build image is the one the branch's workflow names, `ubuntu:24.04` today.
 The fork has no Docker Hub login, and Docker Hub turns away anonymous pulls
 from hosted runners often enough to fail a run, so an official image is
-pulled from Docker's copy on Amazon ECR Public instead.
+pulled from Docker's copy on Amazon ECR Public instead. The guest job still
+makes one anonymous pull from Docker Hub: qemu-tool builds a small helper
+image from `alpine` on the runner.
 
 Every branch this workflow builds is trusted as much as `dev-amd`: the build
 runs the branch's own scripts. It has no secret and a read-only token, but

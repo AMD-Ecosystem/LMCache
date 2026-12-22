@@ -162,3 +162,53 @@ def test_plan_command_writes_step_outputs(tmp_path: Path) -> None:
     assert outputs["version"] == "0.5.10.dev20261222+rocm10.2.0.torch2.15"
     assert json.loads(outputs["env"])["BUILD_IMAGE"] == "ubuntu:24.04"
     assert [leg["abi"] for leg in json.loads(outputs["matrix"])] == ["cp312", "cp314"]
+
+
+def test_pins_are_the_text_the_workflow_file_holds(tmp_path: Path) -> None:
+    """A pin reaches the build as written, as it does in the branch's own runs."""
+    workflow = WORKFLOW.replace(
+        '    EXPECTED_CXX11_ABI: "1"\n',
+        '    EXPECTED_CXX11_ABI: "1"\n'
+        "    A_FLAG: true\n"
+        "    AN_EMPTY_PIN:\n"
+        "    A_LEADING_ZERO: 010\n",
+    )
+
+    result = plan.plan_wheels(_source(tmp_path, workflow), "v0.5.9", ".dev0")
+
+    assert result.env["A_FLAG"] == "true"
+    assert result.env["AN_EMPTY_PIN"] == ""
+    assert result.env["A_LEADING_ZERO"] == "010"
+    assert result.env["EXPECTED_CXX11_ABI"] == "1"
+
+
+def test_slug_tells_any_two_branches_apart() -> None:
+    """One branch's artifact name is never another's, nor the start of it."""
+    assert plan.artifact_slug("for-upstream/ci/wheels") == "for-upstream+ci+wheels"
+    assert plan.artifact_slug("a/b") != plan.artifact_slug("a-b")
+    longer = plan.artifact_slug("for-upstream/ci/wheels-v2")
+    assert not longer.startswith(plan.artifact_slug("for-upstream/ci/wheels") + "+")
+
+
+@pytest.mark.parametrize(
+    "name", ["two words", "a;b", "$(id)", "-flag", "a/../b", "a+b", "a|b", "a*", ""]
+)
+def test_slug_refuses_a_name_that_is_not_a_plain_branch_name(name: str) -> None:
+    """Names reach artifact names and shell words, so only plain ones pass."""
+    with pytest.raises(ValueError, match="not a branch name"):
+        plan.artifact_slug(name)
+
+
+def test_slug_command_writes_a_step_output_or_an_error() -> None:
+    """The workflow appends the output as is, and stops on a refused name."""
+    command = [sys.executable, str(SCRIPT), "slug"]
+    good = subprocess.run(
+        [*command, "for-upstream/ci/wheels"], capture_output=True, text=True
+    )
+    assert good.returncode == 0
+    assert good.stdout == "slug=for-upstream+ci+wheels\n"
+
+    bad = subprocess.run([*command, "a|b"], capture_output=True, text=True)
+    assert bad.returncode != 0
+    assert bad.stdout == ""
+    assert "::error::" in bad.stderr and "not a branch name" in bad.stderr
