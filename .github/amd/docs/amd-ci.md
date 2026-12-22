@@ -136,20 +136,22 @@ with the UTC date the run started.
 The run fails when the wheels branch does not pass, or when another branch
 that can build ROCm wheels does not pass. A branch that cannot build them is
 skipped with a notice and does not fail the run. That is `dev` today:
-upstream does not have the ROCm 10.2 wheel build yet. The skip ends by itself
-once it does.
+upstream has neither the ROCm 10.2 wheel build nor the emulated-GPU test, and
+the plan needs a file from each. The skip ends by itself once upstream has
+both.
 
 ### Adding a branch
 
-Add its name on a line of `nightly-branches.txt` on `dev-amd`. Names may hold
-letters, digits, `.`, `_`, `-` and `/`. A listed branch that does not exist is
-skipped with a warning.
+Add its name on a line of `nightly-branches.txt` on `dev-amd`. A name has to
+be plain, as for any branch the wheel workflow builds; a line that is not
+fails the run. A listed branch that does not exist is skipped with a warning.
 
 A line ending in `/*` stands for every branch under that prefix. The list has
 `for-upstream/*`, so a branch pushed as `for-upstream/<name>` is built and
 tested the same night with no change to the list. Anyone who can push a
 branch under a listed prefix can therefore have it built; see the note on
-trust above. At most twelve branches are built in one run besides the wheels
+trust above. A branch under a prefix whose name is not plain is left out with
+a warning. At most twelve branches are built in one run besides the wheels
 branch, and the run fails when the list selects more.
 
 ## Repository settings

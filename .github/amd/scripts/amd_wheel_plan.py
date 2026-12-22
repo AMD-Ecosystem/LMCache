@@ -169,10 +169,13 @@ class BranchSelection:
     Attributes:
         branches: The branches to build, in the order they were listed.
         absent: Listed names that are not branches of the repository.
+        refused: Branches a prefix matched whose names are not plain, and so
+            cannot be built.
     """
 
     branches: list[str]
     absent: list[str]
+    refused: list[str]
 
 
 def select_branches(
@@ -188,19 +191,22 @@ def select_branches(
             because the nightly builds it in a job of its own.
 
     Returns:
-        The branches to build, each once, and the listed names that do not
-        exist. A prefix that matches nothing is not reported.
+        The branches to build, each once; the listed names that do not exist;
+        and the branches a prefix matched that are left out because their
+        names are not plain. A prefix that matches nothing is not reported.
 
     Raises:
-        ValueError: If a pattern is not a plain branch name, if the wheels
-            branch does not exist, or if more than ``MAX_BRANCHES`` branches
-            are selected.
+        ValueError: If a pattern or the wheels branch is not a plain branch
+            name, if the wheels branch does not exist, or if more than
+            ``MAX_BRANCHES`` branches are selected.
     """
+    artifact_slug(wheels_branch)
     if wheels_branch not in heads:
         raise ValueError(f"the wheels branch {wheels_branch!r} does not exist")
 
     branches: list[str] = []
     absent: list[str] = []
+    refused: list[str] = []
     for pattern in patterns:
         prefix = pattern.removesuffix("/*")
         if _BRANCH_NAME.fullmatch(prefix) is None:
@@ -213,14 +219,18 @@ def select_branches(
             matches = []
             absent.append(pattern)
         for name in matches:
-            if name != wheels_branch and name not in branches:
+            if _BRANCH_NAME.fullmatch(name) is None:
+                # Nobody listed this name, so it does not stop the night.
+                if name not in refused:
+                    refused.append(name)
+            elif name != wheels_branch and name not in branches:
                 branches.append(name)
     if len(branches) > MAX_BRANCHES:
         raise ValueError(
             f"{len(branches)} branches selected; one run builds at most "
             f"{MAX_BRANCHES} besides the wheels branch"
         )
-    return BranchSelection(branches, absent)
+    return BranchSelection(branches, absent, refused)
 
 
 def _names(text: str) -> list[str]:
@@ -263,14 +273,22 @@ def _run(args: argparse.Namespace) -> int:
 
     if args.command == "select":
         patterns = args.branches.split() or _names(args.list.read_text())
+        # One branch per line, and only "\n" ends a line: git allows other
+        # line-breaking characters in a name.
         heads = [
             line.split("refs/heads/", 1)[1]
-            for line in args.heads.read_text().splitlines()
+            for line in args.heads.read_text().split("\n")
+            if line
         ]
         (wheels_branch,) = _names(args.wheels_branch_file.read_text())
         chosen = select_branches(patterns, heads, wheels_branch)
         for name in chosen.absent:
             print(f"::warning::{name} is listed but is not a branch", file=sys.stderr)
+        for name in chosen.refused:
+            print(
+                f"::warning::{name!r} is not a plain branch name and is not built",
+                file=sys.stderr,
+            )
         print(f"wheels_branch={wheels_branch}")
         print(f"branches={json.dumps(chosen.branches)}")
         return 0
