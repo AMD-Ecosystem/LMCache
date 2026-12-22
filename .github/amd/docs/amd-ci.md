@@ -52,7 +52,7 @@ does not have and fail on every run. They are disabled here:
 
 | Workflow | Name on the Actions tab | In a fork |
 | --- | --- | --- |
-| `nightly_build.yml` | Build nightly container image of latest code | Fails each night at the Docker Hub login and push, after about two hours. |
+| `nightly_build.yml` | Build nightly container image of latest code | Fails each night at the Docker Hub push, after building for about two hours. |
 | `operator_nightly.yml` | Operator: Nightly | Fails each night at the Docker Hub login. |
 | `translate_doc_zh.yml` | Update Chinese Documentation Translations | Fails each week at its translation step, which needs upstream's API key. |
 
