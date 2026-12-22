@@ -11,9 +11,10 @@ fork's front page is [`.github/README.md`](../../README.md).
 
 | Branch | Holds | Changes by |
 | --- | --- | --- |
-| `dev` | An exact copy of upstream `LMCache/LMCache` `dev`. No AMD commits, ever. | Fast-forward to upstream only. |
-| `dev-amd` | Upstream `dev` plus the fork's own files: the workflows, their scripts and these documents. No change to LMCache itself. | Pull requests only. |
+| `dev` | An exact copy of upstream `LMCache/LMCache` `dev`. No AMD commits, ever. | The nightly fast-forwards it. |
+| `dev-amd` | Upstream `dev` plus the fork's own files: the workflows, their scripts and these documents. No change to LMCache itself. | Pull requests only. Nothing pushes to it, neither a person nor a workflow. |
 | `for-upstream/<name>` | A change to LMCache itself, based on `dev`, until upstream takes it. | Whoever prepares the change for upstream. |
+| `amd-sync/upstream-dev` | The head of the pull request that brings new upstream commits into `dev-amd`. | The nightly, and a maintainer who has a conflict to resolve. |
 
 The fork's own files are `.github/README.md`, everything under `.github/amd/`
 and the workflows named `.github/workflows/amd-*.yml`. Keep new ones at paths
@@ -25,9 +26,9 @@ to them is AMD's. A new ROCm wheel build in `.github/workflows/` is a change
 to LMCache: it goes on a `for-upstream/` branch and reaches `dev-amd` only
 through upstream.
 
-Merge every pull request into `dev-amd` with a merge commit. A squash or a
-rebase of a merge of upstream leaves `dev-amd` without upstream's commits, and
-the same merge is then due again.
+Merge every pull request into `dev-amd` with a merge commit. After a squash
+or a rebase of the sync pull request `dev-amd` still lacks upstream's commits,
+and the next night opens the same pull request again.
 
 ### The wheels branch
 
@@ -50,7 +51,9 @@ Once, in this order:
 3. Merge the pull requests that add the fork's files into `dev-amd`.
 4. Make `dev-amd` the default branch and protect it: require a pull request,
    do not require linear history.
-5. Apply the rest of the settings below.
+5. Apply the rest of the settings below: enable Actions, set the variable and
+   the secret, and disable the upstream workflows that cannot work here.
+6. Start `AMD Nightly` once by hand.
 
 ## What `AMD ROCm Wheels` does
 
@@ -105,25 +108,48 @@ only start a run on a branch whose contents you would merge.
 `AMD Nightly` runs once a night, at 09:17 UTC, and from the "Run workflow"
 button. Its jobs:
 
-1. **Select the branches.** Reads
+1. **Sync with upstream.** Fast-forwards `dev` to upstream `dev`. When `dev`
+   then has commits that `dev-amd` lacks, it moves `amd-sync/upstream-dev` to
+   the tip of `dev` and makes sure one pull request from that branch into
+   `dev-amd` is open. It never merges, approves or auto-merges that pull
+   request, and never pushes to `dev-amd`.
+2. **Select the branches.** Reads
    [`.github/amd/nightly-branches.txt`](../nightly-branches.txt) and
    `wheels-branch.txt` from the default branch and resolves them against the
    repository's branches.
-2. **Wheels branch.** One call of `AMD ROCm Wheels` on the wheels branch.
-3. **`<branch>`.** One call of `AMD ROCm Wheels` on each other branch the list
+3. **Wheels branch.** One call of `AMD ROCm Wheels` on the wheels branch.
+4. **`<branch>`.** One call of `AMD ROCm Wheels` on each other branch the list
    selects.
 
 Every branch is built as it is that night: upstream's `dev` plus that
-branch's one change. Nothing merges two branches into one build.
+branch's one change. Nothing merges two branches into one build. The builds
+do not wait for the sync, and run whether or not it worked and whether or not
+the sync pull request has been merged.
 
 All wheels of one night carry one version, `X.Y.(Z+1).dev<YYYYMMDD>+<local>`,
 with the UTC date the run started.
 
-The run fails when the wheels branch does not pass, or when another branch
-that can build ROCm wheels does not pass. A branch that cannot build them is
+The run fails when the sync fails, when the wheels branch does not pass, or
+when another branch that can build ROCm wheels does not pass. A branch that cannot build them is
 skipped with a notice and does not fail the run. That is `dev` today:
 upstream does not have the ROCm 10.2 wheel build yet. The skip ends by itself
 once it does.
+
+### The sync pull request
+
+- Merge it with a merge commit, like every pull request into `dev-amd`.
+- To resolve a conflict, merge `dev-amd` into `amd-sync/upstream-dev` and
+  push. `dev` is not touched. The nightly then leaves the branch alone, with
+  a warning, until the pull request is merged; upstream commits that arrive
+  in the meantime come with the next pull request.
+- After the merge the nightly moves `amd-sync/upstream-dev` back to the tip
+  of `dev` the next time `dev-amd` is behind.
+- The sync fails, and pushes nothing, when `dev` has a commit that upstream
+  lacks. Reset `dev` to upstream by hand to repair it.
+- The pull request's author is the owner of `AMD_SYNC_TOKEN`. If `dev-amd`
+  requires an approving review, that person cannot be the one who approves.
+- Pull-request workflows run on it as on any other pull request, because the
+  token is not the workflow's own.
 
 ### Adding a branch
 
@@ -147,6 +173,23 @@ branch, and the run fails when the list selects more.
 | Actions | Enabled, and the `AMD Nightly` schedule enabled | Workflows are off in a fork until an administrator enables them on the Actions tab. GitHub also switches a schedule off after 60 days without activity in the repository. |
 | Variable `AMD_NIGHTLY_ENABLED` | `true` | The nightly checks it on a scheduled run. A fork of this fork has the same default branch and would otherwise run the schedule too. A run started by hand does not need it. |
 
+| Secret `AMD_SYNC_TOKEN` | See below | The sync job's pushes and its pull request. |
+
+`AMD_SYNC_TOKEN` is a fine-grained personal access token whose resource owner
+is the organisation, limited to this repository, with:
+
+- **Contents: read and write**, to push `dev` and `amd-sync/upstream-dev`.
+- **Workflows: read and write**, because upstream's commits change files
+  under `.github/workflows`, and GitHub refuses such a push without it. This
+  is why the workflow's own token cannot do the sync: it can never have this
+  permission.
+- **Pull requests: read and write**, to open the sync pull request.
+
+Without the secret the sync job warns and does nothing, and everything else
+still runs. The token expires; the sync then fails until the secret is
+replaced. The sync job is the only user of the secret. Everything else runs
+with the workflow's own token, which is read-only.
+
 Upstream's scheduled workflows have no check for the repository they run in.
 Once Actions is enabled they run in the fork every night, where they either
 need secrets the fork does not have or act on the fork itself: the stale bot
@@ -164,6 +207,15 @@ gh workflow disable translate_doc_zh.yml    # opens a pull request, needs an API
 
 `codeql.yml` needs no secret and can stay on. `weekly_full_build.yml` checks
 the repository itself.
+
+A push made with `AMD_SYNC_TOKEN` starts workflows like any other push, so
+the upstream workflows that run on a push to `dev` start in this fork each
+time the mirror moves. Disable the two that cannot work here:
+
+```bash
+gh workflow disable publish.yml    # builds every wheel; only upstream may publish them
+gh workflow disable build_doc.yml  # pushes the documentation site, needs upstream's token
+```
 
 Most of upstream's pull-request workflows start only for a pull request into
 `dev` or a `release-` branch, so they do not run on one into `dev-amd`.
@@ -208,5 +260,6 @@ gh workflow run amd-nightly.yml -f branches="for-upstream/<name> dev"
 
 `branches` is a list separated by spaces and replaces `nightly-branches.txt`
 for that run. The wheels branch is built as well, whatever the list holds.
+Add `-f skip-sync=true` to leave upstream alone.
 
 GitHub offers a workflow this way once its file is on the default branch.

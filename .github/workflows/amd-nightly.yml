@@ -2,10 +2,13 @@ name: AMD Nightly
 
 # AMD fork only; see .github/amd/docs/amd-ci.md.
 #
-# Once a night, and from the "Run workflow" button: builds and tests the ROCm
-# wheels of the wheels branch and of every other branch listed in
-# .github/amd/nightly-branches.txt, each as upstream's `dev` plus that one
-# change.
+# Once a night, and from the "Run workflow" button:
+#
+#  - brings upstream's new commits to the `dev` mirror and offers them to
+#    dev-amd as a pull request, which a maintainer merges;
+#  - builds and tests the ROCm wheels of the wheels branch and of every other
+#    branch listed in .github/amd/nightly-branches.txt, each as upstream's
+#    `dev` plus that one change.
 
 on:
     # After upstream's own nightly, which starts at 07:30 UTC.
@@ -19,6 +22,10 @@ on:
                     spaces. Empty reads nightly-branches.txt.
                 type: string
                 default: ""
+            skip-sync:
+                description: Leave upstream alone and only build.
+                type: boolean
+                default: false
 
 defaults:
     run:
@@ -31,7 +38,80 @@ concurrency:
     group: amd-nightly
     cancel-in-progress: false
 
+env:
+    UPSTREAM_REPOSITORY: LMCache/LMCache
+    UPSTREAM_BRANCH: dev
+    MIRROR_BRANCH: dev
+    FORK_BRANCH: dev-amd
+    SYNC_BRANCH: amd-sync/upstream-dev
+
 jobs:
+    # Beside the builds, not before them: the branches are tested as they are
+    # tonight whether or not the sync worked. It needs a token of its own,
+    # because upstream's commits change workflow files and the workflow's own
+    # token may never push those.
+    sync:
+        name: Sync with upstream
+        if: >-
+            (github.event_name != 'schedule' || vars.AMD_NIGHTLY_ENABLED == 'true')
+            && !inputs.skip-sync
+        runs-on: ubuntu-24.04
+        timeout-minutes: 15
+        steps:
+            - name: Harden Runner
+              uses: step-security/harden-runner@20cf305ff2072d973412fa9b1e3a4f227bda3c76 # v2.14.0
+              with:
+                  egress-policy: audit
+
+            - name: Look for the sync token
+              id: token
+              env:
+                  AMD_SYNC_TOKEN: ${{ secrets.AMD_SYNC_TOKEN }}
+              run: |
+                  if [ -n "${AMD_SYNC_TOKEN}" ]; then
+                    echo "present=true" >> "$GITHUB_OUTPUT"
+                  else
+                    echo "::warning::The secret AMD_SYNC_TOKEN is not set, so upstream was not synced. See .github/amd/docs/amd-ci.md."
+                  fi
+
+            - name: Checkout code
+              if: steps.token.outputs.present == 'true'
+              uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+              with:
+                  fetch-depth: 0
+                  token: ${{ secrets.AMD_SYNC_TOKEN }}
+
+            - name: Fast-forward the mirror and move the sync branch
+              id: sync
+              if: steps.token.outputs.present == 'true'
+              env:
+                  UPSTREAM_URL: https://github.com/${{ env.UPSTREAM_REPOSITORY }}.git
+              run: .github/amd/scripts/amd_sync_upstream.sh >> "$GITHUB_OUTPUT"
+
+            # Opened with the sync token, so that pull-request workflows run on
+            # it. Never merged, approved or set to auto-merge from here.
+            - name: Make sure the pull request is open
+              if: steps.sync.outputs.behind == 'true'
+              env:
+                  GH_TOKEN: ${{ secrets.AMD_SYNC_TOKEN }}
+              run: |
+                  set -euo pipefail
+                  open=$(gh pr list --repo "${GITHUB_REPOSITORY}" \
+                    --base "${FORK_BRANCH}" --head "${SYNC_BRANCH}" --state open \
+                    --json number --jq 'length')
+                  if [ "${open}" -eq 0 ]; then
+                    gh pr create --repo "${GITHUB_REPOSITORY}" \
+                      --base "${FORK_BRANCH}" --head "${SYNC_BRANCH}" \
+                      --title "Merge upstream ${UPSTREAM_BRANCH} into ${FORK_BRANCH}" \
+                      --body "Upstream \`${UPSTREAM_BRANCH}\` has commits that \`${FORK_BRANCH}\` lacks.
+
+                  Merge this with a merge commit. After a squash or a rebase \`${FORK_BRANCH}\` still lacks upstream's commits, and the nightly opens this pull request again.
+
+                  If it conflicts, merge \`${FORK_BRANCH}\` into \`${SYNC_BRANCH}\`, resolve the conflict there and push. \`${MIRROR_BRANCH}\` stays untouched.
+
+                  Opened by the AMD Nightly workflow, which never merges it."
+                  fi
+
     # A fork of this fork has dev-amd as its default branch too, and would run
     # this schedule. The variable keeps the nightly to the repository that
     # sets it; a run started by hand does not need it.
