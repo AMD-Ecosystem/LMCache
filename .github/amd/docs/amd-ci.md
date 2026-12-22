@@ -107,10 +107,11 @@ only start a run on a branch whose contents you would merge.
 | Branch protection on `dev-amd` | Pull request required, linear history not required | See [Branches](#branches). |
 | Actions | Enabled | Workflows are off in a fork until an administrator enables them on the Actions tab. |
 
-Upstream's scheduled workflows run from the default branch of any repository
-that has them and has Actions enabled, and most have no check for the
-repository they run in. Three need secrets the fork does not have and fail on
-every run. They are disabled here:
+An upstream workflow with a schedule runs from the default branch of any
+repository in which it is enabled, and most have no check for the repository
+they run in. GitHub may leave a schedule off in a fork until someone enables
+it; the Actions tab shows each workflow's state. Three need secrets the fork
+does not have and fail on every run. They are disabled here:
 
 | Workflow | Name on the Actions tab | In a fork |
 | --- | --- | --- |
