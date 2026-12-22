@@ -74,9 +74,9 @@ QEMU guest. A branch that cannot build ROCm wheels yet is skipped; that is
 
 One branch is published: the wheels branch, named in
 [`amd/wheels-branch.txt`](amd/wheels-branch.txt). Its wheels from a night
-that passed replace the previous night's on the pre-release
-[`nightly-rocm10.2.0.torch2.15`](https://github.com/AMD-Ecosystem/LMCache/releases/tag/nightly-rocm10.2.0.torch2.15).
-They are not on PyPI. They are built for ROCm 10.2 against AMD's PyTorch 2.15
+that passed go on the pre-release
+[`nightly-rocm10.2.0.torch2.15`](https://github.com/AMD-Ecosystem/LMCache/releases/tag/nightly-rocm10.2.0.torch2.15),
+where they replace the previous night's. They are not on PyPI. They are built for ROCm 10.2 against AMD's PyTorch 2.15
 and need exactly that PyTorch; the release page gives the commands that
 install both.
 
