@@ -108,8 +108,14 @@ that builds no cp314 wheel, is built and import-tested, and the guest is not
 booted.
 
 A branch name has to be plain to be built: parts of letters, digits, `.`, `_`
-and `-`, joined by `/`. The name becomes part of artifact names and of shell
-commands, and a run given any other name fails in its first job.
+and `-`, each starting with a letter or a digit, joined by `/`. The name
+becomes part of artifact names and of shell commands, and a run given any
+other name fails in its first job.
+
+A pin has to be a string in YAML, as every pin of the wheels branch is: a
+number, a flag or an empty value has to be quoted. GitHub Actions and the
+plan script render the other YAML types differently, so the plan refuses
+them instead of handing the build a value its own runs would not get.
 
 The wheels are versioned `X.Y.(Z+1).devN+<local>`. `X.Y.Z` is upstream's
 newest stable release tag, read from `LMCache/LMCache` when the run starts,
@@ -118,11 +124,14 @@ unless the run is given a `version-suffix`. `<local>` is the label the
 branch's workflow gives the wheel, today `rocm10.2.0.torch2.15`.
 
 The build image is the one the branch's workflow names, `ubuntu:24.04` today.
-The fork has no Docker Hub login, and Docker Hub turns away anonymous pulls
-from hosted runners often enough to fail a run, so an official image is
-pulled from Docker's copy on Amazon ECR Public instead. The guest job still
-makes one anonymous pull from Docker Hub: qemu-tool builds a small helper
-image from `alpine` on the runner.
+The fork has no registry login, and each registry that serves that image
+turns away anonymous pulls from hosted runners at times: Docker Hub did on
+2026-12-16 and Amazon ECR Public on 2026-12-22. So the build tries Google's
+mirror of Docker Hub, Docker's copy on ECR Public and Docker Hub itself in
+turn, for three rounds at most, and runs the first copy it gets. The three
+serve the same image. The guest job still makes one anonymous pull from
+Docker Hub that has no such fallback: qemu-tool builds a small helper image
+from `alpine` on the runner.
 
 Every branch this workflow builds is trusted as much as `dev-amd`: the build
 runs the branch's own scripts. It has no secret and a read-only token, but
@@ -179,10 +188,17 @@ then the wheel by its exact version.
 [`amd_publish_nightly.sh`](../scripts/amd_publish_nightly.sh) does the
 publishing. The first night creates the release. Each later night uploads its
 wheels, rewrites the title and the notes, and only then removes the wheels of
-earlier nights. The release is therefore never without wheels, it holds one
-night once a publication has finished, and a publication that fails part-way
-leaves the previous night's wheels in place. The script refuses a wheel that
-is not of the night's version.
+earlier nights. A wheel is uploaded once and never replaced. The release is
+therefore never without wheels, it holds one night once a publication has
+finished, and a publication that fails part-way leaves the previous night's
+wheels in place. The script refuses a wheel that is not of the night's
+version.
+
+A version is published once. Publishing the same version again, which a
+second run with `-f publish=true` on one UTC day does, leaves its wheels and
+the notes as they are, whatever commit that run built; it only completes a
+publication that was cut short. To publish other wheels under that day's
+version, delete its wheels from the release by hand first.
 
 A night in which the wheels branch does not pass publishes nothing, and the
 previous night's wheels stay. A run started by hand publishes only with
@@ -250,7 +266,7 @@ Without the secret the sync job warns and does nothing, and everything else
 still runs. The token expires; the sync then fails until the secret is
 replaced. The sync job is the only user of the secret. Everything else runs
 with the workflow's own token, which is read-only except in the publish job:
-that one has `contents: write`, to replace the pre-release.
+that one has `contents: write`, to create the pre-release and to change it.
 
 An upstream workflow with a schedule runs from the default branch of any
 repository in which it is enabled, and most have no check for the repository
@@ -260,7 +276,7 @@ does not have and fail on every run. They are disabled here:
 
 | Workflow | Name on the Actions tab | In a fork |
 | --- | --- | --- |
-| `nightly_build.yml` | Build nightly container image of latest code | Fails each night at the Docker Hub login and push, after about two hours. |
+| `nightly_build.yml` | Build nightly container image of latest code | Fails each night at the Docker Hub push, after building for about two hours. |
 | `operator_nightly.yml` | Operator: Nightly | Fails each night at the Docker Hub login. |
 | `translate_doc_zh.yml` | Update Chinese Documentation Translations | Fails each week at its translation step, which needs upstream's API key. |
 

@@ -271,14 +271,28 @@ def test_select_command_reads_the_files_and_the_remote_listing(tmp_path: Path) -
     ]
 
 
-def test_pins_are_the_text_the_workflow_file_holds(tmp_path: Path) -> None:
-    """A pin reaches the build as written, as it does in the branch's own runs."""
+@pytest.mark.parametrize("value", ["true", "True", "", "010", "1.0", "~", "2026-12-22"])
+def test_pin_that_yaml_does_not_read_as_a_string_is_refused(
+    tmp_path: Path, value: str
+) -> None:
+    """Such a pin would not reach the build as it does in the branch's own runs."""
+    workflow = WORKFLOW.replace(
+        '    EXPECTED_CXX11_ABI: "1"\n',
+        f'    EXPECTED_CXX11_ABI: "1"\n    A_PIN: {value}\n',
+    )
+
+    with pytest.raises(ValueError, match="A_PIN.*quote"):
+        plan.plan_wheels(_source(tmp_path, workflow), "v0.5.9", ".dev0")
+
+
+def test_quoted_pin_is_passed_as_its_text(tmp_path: Path) -> None:
+    """Quoting is how a branch pins a number, a flag or an empty value."""
     workflow = WORKFLOW.replace(
         '    EXPECTED_CXX11_ABI: "1"\n',
         '    EXPECTED_CXX11_ABI: "1"\n'
-        "    A_FLAG: true\n"
-        "    AN_EMPTY_PIN:\n"
-        "    A_LEADING_ZERO: 010\n",
+        '    A_FLAG: "true"\n'
+        '    AN_EMPTY_PIN: ""\n'
+        '    A_LEADING_ZERO: "010"\n',
     )
 
     result = plan.plan_wheels(_source(tmp_path, workflow), "v0.5.9", ".dev0")
@@ -286,7 +300,43 @@ def test_pins_are_the_text_the_workflow_file_holds(tmp_path: Path) -> None:
     assert result.env["A_FLAG"] == "true"
     assert result.env["AN_EMPTY_PIN"] == ""
     assert result.env["A_LEADING_ZERO"] == "010"
-    assert result.env["EXPECTED_CXX11_ABI"] == "1"
+
+
+def test_only_a_refusal_becomes_an_error_line(tmp_path: Path) -> None:
+    """A fault the script did not foresee keeps its traceback."""
+    source = _source(tmp_path)
+    (source / plan.BUILD_WORKFLOW).write_bytes(b"env: \xff\xfe\n")
+
+    done = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT),
+            "plan",
+            "--source",
+            str(source),
+            "--latest-tag",
+            "v0.5.9",
+        ],
+        capture_output=True,
+        text=True,
+    )
+
+    assert done.returncode != 0
+    assert done.stdout == ""
+    assert "Traceback" in done.stderr and "::error::" not in done.stderr
+
+
+def test_wheels_branch_file_names_one_plain_branch() -> None:
+    """The workflows read the first name; a second would be silently ignored."""
+    listing = SCRIPT.parents[1] / "wheels-branch.txt"
+    names = [
+        line.strip()
+        for line in listing.read_text().splitlines()
+        if line.strip() and not line.startswith("#")
+    ]
+
+    assert len(names) == 1
+    assert plan.artifact_slug(names[0])
 
 
 def test_slug_tells_any_two_branches_apart() -> None:
@@ -372,6 +422,68 @@ def test_select_command_reads_one_branch_per_line_of_the_listing(
     assert json.loads(outputs["branches"]) == ["for-upstream/a", "for-upstream/b/c"]
     assert done.stderr.count("::warning::") == 1
     assert "is not built" in done.stderr
+
+
+def _select(
+    tmp_path: Path, wheels_file: str, list_file: str
+) -> "subprocess.CompletedProcess[str]":
+    """Run the select command on two list files and the listing of HEADS."""
+    listing = tmp_path / "heads.txt"
+    listing.write_text("".join(f"{'0' * 40}\trefs/heads/{name}\n" for name in HEADS))
+    names = tmp_path / "nightly-branches.txt"
+    names.write_text(list_file)
+    wheels = tmp_path / "wheels-branch.txt"
+    wheels.write_text(wheels_file)
+    return subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT),
+            "select",
+            "--list",
+            str(names),
+            "--wheels-branch-file",
+            str(wheels),
+            "--heads",
+            str(listing),
+        ],
+        capture_output=True,
+        text=True,
+    )
+
+
+@pytest.mark.parametrize(
+    ("wheels_file", "list_file", "message"),
+    [
+        ("# none\n", "dev\n", "exactly one"),
+        ("for-upstream/wheels\nfor-upstream/a\n", "dev\n", "exactly one"),
+        ("for-upstream/renamed\n", "dev\n", "does not exist"),
+        ("for-upstream/wheels\n", "two words\n", "not a branch name"),
+    ],
+)
+def test_select_command_says_what_is_wrong_with_a_list_file(
+    tmp_path: Path, wheels_file: str, list_file: str, message: str
+) -> None:
+    """A bad list stops the night with one line that names the fault."""
+    done = _select(tmp_path, wheels_file, list_file)
+
+    assert done.returncode != 0
+    assert done.stdout == ""
+    assert "::error::" in done.stderr and message in done.stderr
+    assert "Traceback" not in done.stderr
+
+
+def test_nightly_list_holds_plain_names_and_prefixes() -> None:
+    """Every line of the shipped list is one the selection accepts."""
+    listing = SCRIPT.parents[1] / "nightly-branches.txt"
+    lines = [
+        line.strip()
+        for line in listing.read_text().splitlines()
+        if line.strip() and not line.startswith("#")
+    ]
+
+    assert lines
+    for line in lines:
+        assert plan.artifact_slug(line.removesuffix("/*"))
 
 
 WHEEL_WORKFLOW = SCRIPT.parents[2] / "workflows" / "amd-rocm-wheels.yml"
