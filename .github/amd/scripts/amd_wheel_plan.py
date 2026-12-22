@@ -19,7 +19,7 @@ hold it. ``plan`` prints ``buildable``, ``missing``, ``env``, ``matrix``,
 ``gpu_abi`` and ``version``. ``select`` resolves a nightly's branch list
 against ``git ls-remote --heads`` output and prints ``wheels_branch`` and
 ``branches``. A value the script refuses is reported as an ``::error::`` line
-on stderr, with exit status 1.
+on stderr, with exit status 1; any other fault keeps its traceback.
 """
 
 # Standard
@@ -59,6 +59,10 @@ GPU_ABI = "cp314"
 _BRANCH_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)*")
 
 
+class PlanError(ValueError):
+    """A value this script refuses, with a message for the run's log."""
+
+
 @dataclass(frozen=True)
 class WheelPlan:
     """How to build the ROCm wheels of one branch.
@@ -94,10 +98,10 @@ def artifact_slug(branch: str) -> str:
         start of another.
 
     Raises:
-        ValueError: If ``branch`` is not a plain branch name.
+        PlanError: If ``branch`` is not a plain branch name.
     """
     if _BRANCH_NAME.fullmatch(branch) is None:
-        raise ValueError(f"not a branch name this workflow can build: {branch!r}")
+        raise PlanError(f"not a branch name this workflow can build: {branch!r}")
     return branch.replace("/", "+")
 
 
@@ -113,13 +117,13 @@ def dev_version(latest_tag: str, suffix: str, local: str) -> str:
         ``X.Y.(Z+1)<suffix>+<local>``.
 
     Raises:
-        ValueError: If ``latest_tag`` or ``suffix`` has another form.
+        PlanError: If ``latest_tag`` or ``suffix`` has another form.
     """
     release = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", latest_tag)
     if release is None:
-        raise ValueError(f"not a stable release tag: {latest_tag!r}")
+        raise PlanError(f"not a stable release tag: {latest_tag!r}")
     if re.fullmatch(r"\.dev\d+", suffix) is None:
-        raise ValueError(f"not a .devN suffix: {suffix!r}")
+        raise PlanError(f"not a .devN suffix: {suffix!r}")
     major, minor, patch = (int(part) for part in release.groups())
     return f"{major}.{minor}.{patch + 1}{suffix}+{local}"
 
@@ -137,19 +141,18 @@ def plan_wheels(source: Path, latest_tag: str, suffix: str) -> WheelPlan:
         names the missing files and holds nothing else.
 
     Raises:
-        ValueError: If ``latest_tag`` or ``suffix`` is malformed.
+        PlanError: If ``latest_tag`` or ``suffix`` is malformed, or if a pin
+            or a matrix value of the branch's workflow is not a string in
+            YAML.
     """
     missing = [str(path) for path in BUILD_FILES if not (source / path).is_file()]
     if missing:
         return WheelPlan(False, missing, {}, [], "", "")
 
-    # Every scalar as the text the file holds. A pin then reaches the build
-    # as it does in the branch's own runs, where `true` is "true" and an empty
-    # value is "", not what Python makes of YAML's types.
-    workflow = yaml.load((source / BUILD_WORKFLOW).read_text(), Loader=yaml.BaseLoader)
-    env = dict(workflow["env"])
+    workflow = yaml.safe_load((source / BUILD_WORKFLOW).read_text())
+    env = _strings(workflow["env"], "pin")
     matrix = [
-        {"python": leg["python"], "abi": leg["abi"]}
+        _strings({"python": leg["python"], "abi": leg["abi"]}, "matrix value")
         for leg in workflow["jobs"][BUILD_JOB]["strategy"]["matrix"]["include"]
     ]
     has_gpu_wheel = any(leg["abi"] == GPU_ABI for leg in matrix)
@@ -196,13 +199,13 @@ def select_branches(
         names are not plain. A prefix that matches nothing is not reported.
 
     Raises:
-        ValueError: If a pattern or the wheels branch is not a plain branch
+        PlanError: If a pattern or the wheels branch is not a plain branch
             name, if the wheels branch does not exist, or if more than
             ``MAX_BRANCHES`` branches are selected.
     """
     artifact_slug(wheels_branch)
     if wheels_branch not in heads:
-        raise ValueError(f"the wheels branch {wheels_branch!r} does not exist")
+        raise PlanError(f"the wheels branch {wheels_branch!r} does not exist")
 
     branches: list[str] = []
     absent: list[str] = []
@@ -210,7 +213,7 @@ def select_branches(
     for pattern in patterns:
         prefix = pattern.removesuffix("/*")
         if _BRANCH_NAME.fullmatch(prefix) is None:
-            raise ValueError(f"not a branch name: {pattern!r}")
+            raise PlanError(f"not a branch name: {pattern!r}")
         if pattern.endswith("/*"):
             matches = sorted(name for name in heads if name.startswith(prefix + "/"))
         elif pattern in heads:
@@ -226,7 +229,7 @@ def select_branches(
             elif name != wheels_branch and name not in branches:
                 branches.append(name)
     if len(branches) > MAX_BRANCHES:
-        raise ValueError(
+        raise PlanError(
             f"{len(branches)} branches selected; one run builds at most "
             f"{MAX_BRANCHES} besides the wheels branch"
         )
@@ -237,6 +240,24 @@ def _names(text: str) -> list[str]:
     """Return the entries of a list file: its lines, without comments."""
     lines = (line.strip() for line in text.splitlines())
     return [line for line in lines if line and not line.startswith("#")]
+
+
+def _strings(values: dict[str, object], what: str) -> dict[str, str]:
+    """Return ``values`` once every one of them is a string in YAML.
+
+    GitHub Actions and Python render a YAML number, boolean or null
+    differently, so only a string reaches the build as it does in the branch's
+    own runs. Quoting the value makes it one.
+    """
+    strings: dict[str, str] = {}
+    for name, value in values.items():
+        if not isinstance(value, str):
+            raise PlanError(
+                f"the {what} {name} is not a string in YAML ({value!r}): "
+                f"quote its value in {BUILD_WORKFLOW}"
+            )
+        strings[name] = value
+    return strings
 
 
 def main(argv: list[str]) -> int:
@@ -260,7 +281,7 @@ def main(argv: list[str]) -> int:
 
     try:
         return _run(args)
-    except ValueError as error:
+    except PlanError as error:
         print(f"::error::{error}", file=sys.stderr)
         return 1
 
@@ -280,7 +301,13 @@ def _run(args: argparse.Namespace) -> int:
             for line in args.heads.read_text().split("\n")
             if line
         ]
-        (wheels_branch,) = _names(args.wheels_branch_file.read_text())
+        named = _names(args.wheels_branch_file.read_text())
+        if len(named) != 1:
+            raise PlanError(
+                f"{args.wheels_branch_file} has to name exactly one branch; "
+                f"it names {len(named)}"
+            )
+        wheels_branch = named[0]
         chosen = select_branches(patterns, heads, wheels_branch)
         for name in chosen.absent:
             print(f"::warning::{name} is listed but is not a branch", file=sys.stderr)
