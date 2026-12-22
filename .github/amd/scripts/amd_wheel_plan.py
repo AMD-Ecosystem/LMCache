@@ -63,6 +63,25 @@ class PlanError(ValueError):
     """A value this script refuses, with a message for the run's log."""
 
 
+class _ActionsLoader(yaml.SafeLoader):
+    """A safe loader that also types the numbers only GitHub Actions types.
+
+    PyYAML follows YAML 1.1 and GitHub Actions the 1.2 core schema. The two
+    plain forms below are numbers to Actions and strings to PyYAML, so the
+    check that a pin is a string would let them through.
+    """
+
+
+_ActionsLoader.add_implicit_resolver(
+    "tag:yaml.org,2002:float",
+    re.compile(r"^[-+]?(\.[0-9]+|[0-9]+(\.[0-9]*)?)[eE][-+]?[0-9]+$"),
+    list("-+0123456789."),
+)
+_ActionsLoader.add_implicit_resolver(
+    "tag:yaml.org,2002:int", re.compile(r"^0o[0-7]+$"), ["0"]
+)
+
+
 @dataclass(frozen=True)
 class WheelPlan:
     """How to build the ROCm wheels of one branch.
@@ -149,7 +168,7 @@ def plan_wheels(source: Path, latest_tag: str, suffix: str) -> WheelPlan:
     if missing:
         return WheelPlan(False, missing, {}, [], "", "")
 
-    workflow = yaml.safe_load((source / BUILD_WORKFLOW).read_text())
+    workflow = yaml.load((source / BUILD_WORKFLOW).read_text(), Loader=_ActionsLoader)
     env = _strings(workflow["env"], "pin")
     matrix = [
         _strings({"python": leg["python"], "abi": leg["abi"]}, "matrix value")

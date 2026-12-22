@@ -28,7 +28,8 @@ ASSETS_URL = "https://github.com/AMD-Ecosystem/LMCache/releases/expanded_assets"
 
 # Records each call as one line of tab-separated arguments. It answers
 # `release view` from the file GH_ASSETS, whose absence means "no release",
-# and fails `release upload` when GH_UPLOAD_FAILS is set.
+# or from GH_BODY when asked for the notes, and fails `release upload` when
+# GH_UPLOAD_FAILS is set.
 GH = r"""#!/bin/bash
 printf '%s' "$1" >> "$GH_LOG"; shift
 for arg in "$@"; do printf '\t%s' "${arg//$'\n'/ }" >> "$GH_LOG"; done
@@ -36,7 +37,10 @@ printf '\n' >> "$GH_LOG"
 case "$1" in
   view)
     [ -e "$GH_ASSETS" ] || exit 1
-    case " $* " in *" --json "*) cat "$GH_ASSETS" ;; esac ;;
+    case " $* " in
+      *" --json body "*) [ ! -e "$GH_BODY" ] || cat "$GH_BODY" ;;
+      *" --json assets "*) cat "$GH_ASSETS" ;;
+    esac ;;
   upload)
     [ -z "${GH_UPLOAD_FAILS:-}" ] || exit 1 ;;
 esac
@@ -50,6 +54,7 @@ class Publication:
         self.dist = root / "dist"
         self.dist.mkdir()
         self.assets = root / "assets.txt"
+        self.body = root / "body.txt"
         self._log = root / "gh.log"
         self._bin = root / "bin"
         self._bin.mkdir()
@@ -69,6 +74,7 @@ class Publication:
                 "PATH": f"{self._bin}:{os.environ['PATH']}",
                 "GH_LOG": str(self._log),
                 "GH_ASSETS": str(self.assets),
+                "GH_BODY": str(self.body),
                 "GH_TOKEN": "unused",
                 "GITHUB_REPOSITORY": "AMD-Ecosystem/LMCache",
                 "VERSION": VERSION,
@@ -154,6 +160,7 @@ def test_version_is_published_once(publication: Publication) -> None:
     """A second publication of one version leaves its wheels and notes alone."""
     publication.wheels(TONIGHT)
     publication.assets.write_text("\n".join(TONIGHT) + "\n")
+    publication.body.write_text(f"pip install lmcache=={VERSION} --no-deps \\\n")
 
     done = publication.publish()
 
@@ -164,6 +171,28 @@ def test_version_is_published_once(publication: Publication) -> None:
     edit = next(call for call in publication.calls() if call[0] == "edit")
     assert "--draft=false" in edit
     assert "--notes-file" not in edit and "--title" not in edit
+
+
+def test_publication_cut_before_its_notes_gets_them(
+    publication: Publication,
+) -> None:
+    """Wheels that went up without their notes are not left under last night's."""
+    publication.wheels(TONIGHT)
+    publication.assets.write_text("\n".join([*LAST_NIGHT, *TONIGHT]) + "\n")
+    last_version = VERSION.replace("dev20261222", "dev20261221")
+    publication.body.write_text(f"pip install lmcache=={last_version} --no-deps \\\n")
+
+    done = publication.publish()
+
+    assert done.returncode == 0, done.stderr
+    verbs = publication.verbs()
+    assert "upload" not in verbs
+    edit = next(call for call in publication.calls() if call[0] == "edit")
+    assert "--draft=false" in edit
+    assert VERSION in Path(_option(edit, "--notes-file")).read_text()
+    removed = [call[2] for call in publication.calls() if call[0] == "delete-asset"]
+    assert sorted(removed) == LAST_NIGHT
+    assert verbs.index("edit") < verbs.index("delete-asset")
 
 
 def test_publication_that_was_cut_short_is_completed(
