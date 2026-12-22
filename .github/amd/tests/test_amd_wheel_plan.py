@@ -421,3 +421,65 @@ def test_select_command_reads_one_branch_per_line_of_the_listing(
     assert json.loads(outputs["branches"]) == ["for-upstream/a", "for-upstream/b/c"]
     assert done.stderr.count("::warning::") == 1
     assert "is not built" in done.stderr
+
+
+def _select(
+    tmp_path: Path, wheels_file: str, list_file: str
+) -> "subprocess.CompletedProcess[str]":
+    """Run the select command on two list files and the listing of HEADS."""
+    listing = tmp_path / "heads.txt"
+    listing.write_text("".join(f"{'0' * 40}\trefs/heads/{name}\n" for name in HEADS))
+    names = tmp_path / "nightly-branches.txt"
+    names.write_text(list_file)
+    wheels = tmp_path / "wheels-branch.txt"
+    wheels.write_text(wheels_file)
+    return subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT),
+            "select",
+            "--list",
+            str(names),
+            "--wheels-branch-file",
+            str(wheels),
+            "--heads",
+            str(listing),
+        ],
+        capture_output=True,
+        text=True,
+    )
+
+
+@pytest.mark.parametrize(
+    ("wheels_file", "list_file", "message"),
+    [
+        ("# none\n", "dev\n", "exactly one"),
+        ("for-upstream/wheels\nfor-upstream/a\n", "dev\n", "exactly one"),
+        ("for-upstream/renamed\n", "dev\n", "does not exist"),
+        ("for-upstream/wheels\n", "two words\n", "not a branch name"),
+    ],
+)
+def test_select_command_says_what_is_wrong_with_a_list_file(
+    tmp_path: Path, wheels_file: str, list_file: str, message: str
+) -> None:
+    """A bad list stops the night with one line that names the fault."""
+    done = _select(tmp_path, wheels_file, list_file)
+
+    assert done.returncode != 0
+    assert done.stdout == ""
+    assert "::error::" in done.stderr and message in done.stderr
+    assert "Traceback" not in done.stderr
+
+
+def test_nightly_list_holds_plain_names_and_prefixes() -> None:
+    """Every line of the shipped list is one the selection accepts."""
+    listing = SCRIPT.parents[1] / "nightly-branches.txt"
+    lines = [
+        line.strip()
+        for line in listing.read_text().splitlines()
+        if line.strip() and not line.startswith("#")
+    ]
+
+    assert lines
+    for line in lines:
+        assert plan.artifact_slug(line.removesuffix("/*"))

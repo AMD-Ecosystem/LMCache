@@ -199,13 +199,13 @@ def select_branches(
         names are not plain. A prefix that matches nothing is not reported.
 
     Raises:
-        ValueError: If a pattern or the wheels branch is not a plain branch
+        PlanError: If a pattern or the wheels branch is not a plain branch
             name, if the wheels branch does not exist, or if more than
             ``MAX_BRANCHES`` branches are selected.
     """
     artifact_slug(wheels_branch)
     if wheels_branch not in heads:
-        raise ValueError(f"the wheels branch {wheels_branch!r} does not exist")
+        raise PlanError(f"the wheels branch {wheels_branch!r} does not exist")
 
     branches: list[str] = []
     absent: list[str] = []
@@ -213,7 +213,7 @@ def select_branches(
     for pattern in patterns:
         prefix = pattern.removesuffix("/*")
         if _BRANCH_NAME.fullmatch(prefix) is None:
-            raise ValueError(f"not a branch name: {pattern!r}")
+            raise PlanError(f"not a branch name: {pattern!r}")
         if pattern.endswith("/*"):
             matches = sorted(name for name in heads if name.startswith(prefix + "/"))
         elif pattern in heads:
@@ -229,7 +229,7 @@ def select_branches(
             elif name != wheels_branch and name not in branches:
                 branches.append(name)
     if len(branches) > MAX_BRANCHES:
-        raise ValueError(
+        raise PlanError(
             f"{len(branches)} branches selected; one run builds at most "
             f"{MAX_BRANCHES} besides the wheels branch"
         )
@@ -301,7 +301,13 @@ def _run(args: argparse.Namespace) -> int:
             for line in args.heads.read_text().split("\n")
             if line
         ]
-        (wheels_branch,) = _names(args.wheels_branch_file.read_text())
+        named = _names(args.wheels_branch_file.read_text())
+        if len(named) != 1:
+            raise PlanError(
+                f"{args.wheels_branch_file} has to name exactly one branch; "
+                f"it names {len(named)}"
+            )
+        wheels_branch = named[0]
         chosen = select_branches(patterns, heads, wheels_branch)
         for name in chosen.absent:
             print(f"::warning::{name} is listed but is not a branch", file=sys.stderr)
