@@ -31,9 +31,15 @@ on:
             slug:
                 description: The branch name as it appears in artifact names.
                 value: ${{ jobs.plan.outputs.slug }}
+            sha:
+                description: The commit of the branch that was built.
+                value: ${{ jobs.plan.outputs.sha }}
             version:
                 description: The version of the wheels.
                 value: ${{ jobs.plan.outputs.version }}
+            pins:
+                description: The pins of the branch's wheel workflow, as JSON.
+                value: ${{ jobs.plan.outputs.env }}
     workflow_dispatch:
         inputs:
             ref:
