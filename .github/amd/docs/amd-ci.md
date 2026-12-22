@@ -93,8 +93,14 @@ that builds no cp314 wheel, is built and import-tested, and the guest is not
 booted.
 
 A branch name has to be plain to be built: parts of letters, digits, `.`, `_`
-and `-`, joined by `/`. The name becomes part of artifact names and of shell
-commands, and a run given any other name fails in its first job.
+and `-`, each starting with a letter or a digit, joined by `/`. The name
+becomes part of artifact names and of shell commands, and a run given any
+other name fails in its first job.
+
+A pin has to be a string in YAML, as every pin of the wheels branch is: a
+number, a flag or an empty value has to be quoted. GitHub Actions and the
+plan script render the other YAML types differently, so the plan refuses
+them instead of handing the build a value its own runs would not get.
 
 The wheels are versioned `X.Y.(Z+1).devN+<local>`. `X.Y.Z` is upstream's
 newest stable release tag, read from `LMCache/LMCache` when the run starts,

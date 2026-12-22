@@ -164,14 +164,28 @@ def test_plan_command_writes_step_outputs(tmp_path: Path) -> None:
     assert [leg["abi"] for leg in json.loads(outputs["matrix"])] == ["cp312", "cp314"]
 
 
-def test_pins_are_the_text_the_workflow_file_holds(tmp_path: Path) -> None:
-    """A pin reaches the build as written, as it does in the branch's own runs."""
+@pytest.mark.parametrize("value", ["true", "True", "", "010", "1.0", "~", "2026-12-22"])
+def test_pin_that_yaml_does_not_read_as_a_string_is_refused(
+    tmp_path: Path, value: str
+) -> None:
+    """Such a pin would not reach the build as it does in the branch's own runs."""
+    workflow = WORKFLOW.replace(
+        '    EXPECTED_CXX11_ABI: "1"\n',
+        f'    EXPECTED_CXX11_ABI: "1"\n    A_PIN: {value}\n',
+    )
+
+    with pytest.raises(ValueError, match="A_PIN.*quote"):
+        plan.plan_wheels(_source(tmp_path, workflow), "v0.5.9", ".dev0")
+
+
+def test_quoted_pin_is_passed_as_its_text(tmp_path: Path) -> None:
+    """Quoting is how a branch pins a number, a flag or an empty value."""
     workflow = WORKFLOW.replace(
         '    EXPECTED_CXX11_ABI: "1"\n',
         '    EXPECTED_CXX11_ABI: "1"\n'
-        "    A_FLAG: true\n"
-        "    AN_EMPTY_PIN:\n"
-        "    A_LEADING_ZERO: 010\n",
+        '    A_FLAG: "true"\n'
+        '    AN_EMPTY_PIN: ""\n'
+        '    A_LEADING_ZERO: "010"\n',
     )
 
     result = plan.plan_wheels(_source(tmp_path, workflow), "v0.5.9", ".dev0")
@@ -179,7 +193,43 @@ def test_pins_are_the_text_the_workflow_file_holds(tmp_path: Path) -> None:
     assert result.env["A_FLAG"] == "true"
     assert result.env["AN_EMPTY_PIN"] == ""
     assert result.env["A_LEADING_ZERO"] == "010"
-    assert result.env["EXPECTED_CXX11_ABI"] == "1"
+
+
+def test_only_a_refusal_becomes_an_error_line(tmp_path: Path) -> None:
+    """A fault the script did not foresee keeps its traceback."""
+    source = _source(tmp_path)
+    (source / plan.BUILD_WORKFLOW).write_bytes(b"env: \xff\xfe\n")
+
+    done = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT),
+            "plan",
+            "--source",
+            str(source),
+            "--latest-tag",
+            "v0.5.9",
+        ],
+        capture_output=True,
+        text=True,
+    )
+
+    assert done.returncode != 0
+    assert done.stdout == ""
+    assert "Traceback" in done.stderr and "::error::" not in done.stderr
+
+
+def test_wheels_branch_file_names_one_plain_branch() -> None:
+    """The workflows read the first name; a second would be silently ignored."""
+    listing = SCRIPT.parents[1] / "wheels-branch.txt"
+    names = [
+        line.strip()
+        for line in listing.read_text().splitlines()
+        if line.strip() and not line.startswith("#")
+    ]
+
+    assert len(names) == 1
+    assert plan.artifact_slug(names[0])
 
 
 def test_slug_tells_any_two_branches_apart() -> None:
