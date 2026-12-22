@@ -35,10 +35,12 @@ the same merge is then due again.
 today `for-upstream/ci/rocm-emulated-gpu-test`. It is the branch that
 `AMD ROCm Wheels` builds when it is given no ref, which is what a pull request
 into `dev-amd` does, and that the nightly always builds. It has to be able to
-build ROCm wheels: a run that finds it cannot fails instead of skipping it.
+build ROCm wheels: a run that finds it cannot fails instead of skipping it,
+whether the run was given no ref or this branch by name.
 
 To change it, put the other branch's name in the file by pull request into
-`dev-amd`. Once upstream has the ROCm 10.2 wheel build the name becomes `dev`.
+`dev-amd`. The name becomes `dev` once upstream has both changes this branch
+holds: the ROCm 10.2 wheel build and the emulated-GPU test.
 
 ## Setting the fork up
 
@@ -66,7 +68,7 @@ It builds LMCache's ROCm wheels from one branch and tests them. Its jobs:
    into a second container that holds only PyTorch and runs the branch's
    `validate_rocm_torch_wheel.py` there, which imports the native extensions
    and checks the ABI. The wheel is the artifact
-   `amd-rocm-wheels-<branch>-<abi>`, with each `/` of the branch as `-`.
+   `amd-rocm-wheels+<branch>+<abi>`, with each `/` of the branch as `+`.
 3. **Emulated gfx1250.** Boots a QEMU guest with
    [qemu-tool-action](https://github.com/sbates130272/qemu-tool-action), whose
    rocjitsu device presents an emulated gfx1250 to the guest's `amdgpu`
@@ -81,9 +83,19 @@ at.
 
 A branch that lacks one of the files the build runs cannot build ROCm wheels.
 It is skipped with a notice that names the files, and the run succeeds. The
-wheels branch is the exception: the run fails. A branch that has the build
-but not `test_rocm_wheel_on_gpu.sh`, or builds no cp314 wheel, is built and
-import-tested, and the guest is not booted.
+wheels branch is the exception: the run fails. The files are `BUILD_FILES` in
+[`amd_wheel_plan.py`](../scripts/amd_wheel_plan.py). One of them,
+`rocm_wheel_smoke_requirements.txt`, is not part of upstream's wheel-build
+change: it arrives with the emulated-GPU change. A branch that holds the
+wheel build alone is therefore skipped as well.
+
+A branch that has every build file but not `test_rocm_wheel_on_gpu.sh`, or
+that builds no cp314 wheel, is built and import-tested, and the guest is not
+booted.
+
+A branch name has to be plain to be built: parts of letters, digits, `.`, `_`
+and `-`, joined by `/`. The name becomes part of artifact names and of shell
+commands, and a run given any other name fails in its first job.
 
 The wheels are versioned `X.Y.(Z+1).devN+<local>`. `X.Y.Z` is upstream's
 newest stable release tag, read from `LMCache/LMCache` when the run starts,
@@ -94,7 +106,9 @@ branch's workflow gives the wheel, today `rocm10.2.0.torch2.15`.
 The build image is the one the branch's workflow names, `ubuntu:24.04` today.
 The fork has no Docker Hub login, and Docker Hub turns away anonymous pulls
 from hosted runners often enough to fail a run, so an official image is
-pulled from Docker's copy on Amazon ECR Public instead.
+pulled from Docker's copy on Amazon ECR Public instead. The guest job still
+makes one anonymous pull from Docker Hub: qemu-tool builds a small helper
+image from `alpine` on the runner.
 
 Every branch this workflow builds is trusted as much as `dev-amd`: the build
 runs the branch's own scripts. It has no secret and a read-only token, but
@@ -147,23 +161,34 @@ branch, and the run fails when the list selects more.
 | Actions | Enabled, and the `AMD Nightly` schedule enabled | Workflows are off in a fork until an administrator enables them on the Actions tab. GitHub also switches a schedule off after 60 days without activity in the repository. |
 | Variable `AMD_NIGHTLY_ENABLED` | `true` | The nightly checks it on a scheduled run. A fork of this fork has the same default branch and would otherwise run the schedule too. A run started by hand does not need it. |
 
-Upstream's scheduled workflows have no check for the repository they run in.
-Once Actions is enabled they run in the fork every night, where they either
-need secrets the fork does not have or act on the fork itself: the stale bot
-closes its issues and pull requests, and two others open pull requests.
-Disable them:
+An upstream workflow with a schedule runs from the default branch of any
+repository in which it is enabled, and most have no check for the repository
+they run in. GitHub may leave a schedule off in a fork until someone enables
+it; the Actions tab shows each workflow's state. Three need secrets the fork
+does not have and fail on every run. They are disabled here:
 
-```bash
-gh workflow disable nightly_build.yml       # needs upstream's Docker Hub login
-gh workflow disable operator_nightly.yml    # needs upstream's Docker Hub login
-gh workflow disable scorecard.yml           # needs upstream's Scorecard token
-gh workflow disable stale_bot.yml           # closes stale issues and pull requests
-gh workflow disable sync_torch_version.yml  # opens a pull request
-gh workflow disable translate_doc_zh.yml    # opens a pull request, needs an API key
-```
+| Workflow | Name on the Actions tab | In a fork |
+| --- | --- | --- |
+| `nightly_build.yml` | Build nightly container image of latest code | Fails each night at the Docker Hub login and push, after about two hours. |
+| `operator_nightly.yml` | Operator: Nightly | Fails each night at the Docker Hub login. |
+| `translate_doc_zh.yml` | Update Chinese Documentation Translations | Fails each week at its translation step, which needs upstream's API key. |
 
-`codeql.yml` needs no secret and can stay on. `weekly_full_build.yml` checks
-the repository itself.
+To disable a workflow, open it on the Actions tab and choose "Disable
+workflow" from the menu at the top right, or run
+`gh workflow disable <file>`.
+
+Three others run without failing and are left on. Each acts on the fork:
+
+- `stale_bot.yml` (Close stale issues and PRs) labels an issue or a pull
+  request of the fork stale after 60 days without activity and closes it 30
+  days later.
+- `sync_torch_version.yml` (Sync Torch Version) can open a pull request into
+  `dev`. Do not merge it: `dev` only ever takes upstream's commits.
+- `scorecard.yml` (Scorecard supply-chain security) publishes an OpenSSF
+  Scorecard result for the fork.
+
+`codeql.yml` needs no secret either. `weekly_full_build.yml` checks the
+repository itself and does nothing outside upstream.
 
 Most of upstream's pull-request workflows start only for a pull request into
 `dev` or a `release-` branch, so they do not run on one into `dev-amd`.
