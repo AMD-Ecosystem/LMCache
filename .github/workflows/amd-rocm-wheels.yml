@@ -62,11 +62,6 @@ on:
 
 env:
     UPSTREAM_REPOSITORY: LMCache/LMCache
-    # Docker Hub turns away anonymous pulls from hosted runners often enough
-    # to fail a night, and the fork has no Docker Hub login. An official image,
-    # which is named without a registry, is pulled from Docker's own copy on
-    # Amazon ECR Public instead.
-    OFFICIAL_IMAGE_MIRROR: public.ecr.aws/docker/library
 
 defaults:
     run:
@@ -206,13 +201,42 @@ jobs:
                   set -euo pipefail
                   jq -r 'del(.LC_ALL, .BUILD_IMAGE) | to_entries[] | "\(.key)=\(.value)"' \
                     <<< "${PINS}" > "${RUNNER_TEMP}/pins.env"
+                  echo "MANYLINUX_PLATFORM=$(jq -r '.MANYLINUX_PLATFORM' <<< "${PINS}")" >> "$GITHUB_ENV"
+
+            # The fork has no registry login, and each registry that serves an
+            # official image turns away anonymous pulls from hosted runners at
+            # times: Docker Hub did on 2026-12-16 and Amazon ECR Public on
+            # 2026-12-22. An official image, which is named without a registry,
+            # is therefore tried at Google's mirror of Docker Hub, at Docker's
+            # copy on ECR Public and at Docker Hub itself, for three rounds at
+            # most. The three serve the same image.
+            - name: Pull the build image
+              run: |
+                  set -euo pipefail
                   image=$(jq -r '.BUILD_IMAGE' <<< "${PINS}")
                   case "${image}" in
-                    */*) ;;
-                    *) image="${OFFICIAL_IMAGE_MIRROR}/${image}" ;;
+                    */*) sources=("${image}") ;;
+                    *)
+                      sources=(
+                        "mirror.gcr.io/library/${image}"
+                        "public.ecr.aws/docker/library/${image}"
+                        "docker.io/library/${image}"
+                      )
+                      ;;
                   esac
-                  echo "BUILD_IMAGE=${image}" >> "$GITHUB_ENV"
-                  echo "MANYLINUX_PLATFORM=$(jq -r '.MANYLINUX_PLATFORM' <<< "${PINS}")" >> "$GITHUB_ENV"
+                  for round in 1 2 3; do
+                    for source in "${sources[@]}"; do
+                      if docker pull "${source}"; then
+                        echo "BUILD_IMAGE=${source}" >> "$GITHUB_ENV"
+                        exit 0
+                      fi
+                    done
+                    if [ "${round}" -lt 3 ]; then
+                      sleep $((round * ${PULL_RETRY_SECONDS:-20}))
+                    fi
+                  done
+                  echo "::error::could not pull ${image} from any of: ${sources[*]}"
+                  exit 1
 
             - name: Build the wheel
               run: |
