@@ -146,8 +146,9 @@ button. Its jobs:
 4. **`<branch>`.** One call of `AMD ROCm Wheels` on each other branch the list
    selects.
 5. **Publish the nightly wheels.** On a scheduled run in which the wheels
-   branch passed, replaces the wheels of the
-   [nightly pre-release](#the-nightly-wheels) with that night's.
+   branch passed, puts that night's wheels on the
+   [nightly pre-release](#the-nightly-wheels) and removes the previous
+   night's.
 
 Every branch is built as it is that night. The nightly does not rebase a
 branch or merge `dev` into it, so a wheel holds upstream's `dev` as of the
@@ -170,17 +171,30 @@ both.
 The wheels branch's wheels go out as a GitHub pre-release, not to PyPI. The
 release is named after the wheel variant, `nightly-<local>`, today
 [`nightly-rocm10.2.0.torch2.15`](https://github.com/AMD-Ecosystem/LMCache/releases/tag/nightly-rocm10.2.0.torch2.15).
-Each night that passes deletes it and creates it again with that night's
-wheels, the way upstream publishes its own nightly variants, so it holds one
-night only. Its notes give the two commands that install a wheel: AMD's
-PyTorch from AMD's index, then the wheel by its exact version from the
-release's assets.
+Upstream publishes its own nightly variants the same way: one pre-release per
+variant, installed with `--find-links` from its assets. The release notes
+give the two commands that install a wheel: AMD's PyTorch from AMD's index,
+then the wheel by its exact version.
+
+[`amd_publish_nightly.sh`](../scripts/amd_publish_nightly.sh) does the
+publishing. The first night creates the release. Each later night uploads its
+wheels, rewrites the title and the notes, and only then removes the wheels of
+earlier nights. The release is therefore never without wheels, it holds one
+night once a publication has finished, and a publication that fails part-way
+leaves the previous night's wheels in place. The script refuses a wheel that
+is not of the night's version.
 
 A night in which the wheels branch does not pass publishes nothing, and the
 previous night's wheels stay. A run started by hand publishes only with
 `-f publish=true`. A wheels branch whose workflow gives the wheel another
 local version label publishes under a release of that name; the old release
 stays until someone deletes it.
+
+The release's tag is only its handle. It stays on the commit of `dev-amd` at
+which the release was first created, not on the commit the wheels were built
+from, which the notes name. The workflow's token cannot put it there: GitHub
+lets no workflow token create a tag on a commit whose workflow files differ
+from the default branch's, and the wheels branch carries its own.
 
 ### The sync pull request
 
