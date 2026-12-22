@@ -8,9 +8,11 @@
 #
 # A wheel is uploaded once and never replaced. The release is therefore never
 # without wheels, and a failure part-way leaves the previous night's in place.
-# It also means a version is published once: publishing it again leaves its
-# wheels and the notes as they are, and only completes a publication that was
-# cut short.
+# It also means a version is published once: publishing it again replaces
+# none of its wheels and leaves notes that name it as they are. It only
+# completes a publication that was cut short: it uploads a wheel that is
+# missing, writes the notes if they still name another night, and removes the
+# wheels of earlier nights.
 #
 # Usage: amd_publish_nightly.sh WHEEL_DIR
 #
@@ -92,10 +94,23 @@ for wheel in "${wheels[@]}"; do
   fi
 done
 
-# --draft=false publishes a draft that an interrupted first night left behind
-# and changes nothing on a release that is already public.
+rewrite=false
 if [ "${#missing[@]}" -gt 0 ]; then
   gh release upload "${tag}" "${missing[@]}" "${repo[@]}"
+  rewrite=true
+else
+  # Every wheel is there. So are its notes, unless the publication that
+  # uploaded the wheels was cut short before it wrote them.
+  body=$(gh release view "${tag}" "${repo[@]}" --json body --jq '.body')
+  case "${body}" in
+    *"lmcache==${VERSION} "*) ;;
+    *) rewrite=true ;;
+  esac
+fi
+
+# --draft=false publishes a draft that an interrupted first night left behind
+# and changes nothing on a release that is already public.
+if [ "${rewrite}" = true ]; then
   gh release edit "${tag}" "${repo[@]}" --draft=false --title "${title}" \
     --notes-file "${notes}"
 else

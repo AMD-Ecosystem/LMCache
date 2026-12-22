@@ -195,10 +195,13 @@ wheels in place. The script refuses a wheel that is not of the night's
 version.
 
 A version is published once. Publishing the same version again, which a
-second run with `-f publish=true` on one UTC day does, leaves its wheels and
-the notes as they are, whatever commit that run built; it only completes a
-publication that was cut short. To publish other wheels under that day's
-version, delete its wheels from the release by hand first.
+second run with `-f publish=true` on one UTC day does, replaces none of its
+wheels, whatever commit that run built, and leaves notes that name the
+version as they are. It only completes a publication that was cut short: it
+uploads a wheel that is missing, writes the title and the notes if they still
+name another night, and removes the wheels of earlier nights. To publish
+other wheels under that day's version, delete its wheels from the release by
+hand first.
 
 A night in which the wheels branch does not pass publishes nothing, and the
 previous night's wheels stay. A run started by hand publishes only with
