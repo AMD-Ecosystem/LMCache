@@ -188,10 +188,17 @@ then the wheel by its exact version.
 [`amd_publish_nightly.sh`](../scripts/amd_publish_nightly.sh) does the
 publishing. The first night creates the release. Each later night uploads its
 wheels, rewrites the title and the notes, and only then removes the wheels of
-earlier nights. The release is therefore never without wheels, it holds one
-night once a publication has finished, and a publication that fails part-way
-leaves the previous night's wheels in place. The script refuses a wheel that
-is not of the night's version.
+earlier nights. A wheel is uploaded once and never replaced. The release is
+therefore never without wheels, it holds one night once a publication has
+finished, and a publication that fails part-way leaves the previous night's
+wheels in place. The script refuses a wheel that is not of the night's
+version.
+
+A version is published once. Publishing the same version again, which a
+second run with `-f publish=true` on one UTC day does, leaves its wheels and
+the notes as they are, whatever commit that run built; it only completes a
+publication that was cut short. To publish other wheels under that day's
+version, delete its wheels from the release by hand first.
 
 A night in which the wheels branch does not pass publishes nothing, and the
 previous night's wheels stay. A run started by hand publishes only with
@@ -259,7 +266,7 @@ Without the secret the sync job warns and does nothing, and everything else
 still runs. The token expires; the sync then fails until the secret is
 replaced. The sync job is the only user of the secret. Everything else runs
 with the workflow's own token, which is read-only except in the publish job:
-that one has `contents: write`, to replace the pre-release.
+that one has `contents: write`, to create the pre-release and to change it.
 
 An upstream workflow with a schedule runs from the default branch of any
 repository in which it is enabled, and most have no check for the repository

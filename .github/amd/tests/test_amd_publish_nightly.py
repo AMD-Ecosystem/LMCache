@@ -129,24 +129,57 @@ def test_later_night_uploads_before_it_removes_last_night(
 ) -> None:
     """Tonight's wheels are in place before any of last night's goes."""
     publication.wheels(TONIGHT)
-    # After the upload the release holds both nights.
-    publication.assets.write_text("\n".join([*LAST_NIGHT, *TONIGHT]) + "\n")
+    publication.assets.write_text("\n".join(LAST_NIGHT) + "\n")
 
     done = publication.publish()
 
     assert done.returncode == 0, done.stderr
     verbs = publication.verbs()
     assert "create" not in verbs
-    upload = verbs.index("upload")
-    assert "--clobber" in publication.calls()[upload]
+    upload = publication.calls()[verbs.index("upload")]
+    assert sorted(Path(arg).name for arg in upload if arg.endswith(".whl")) == TONIGHT
+    # Nothing is replaced in place: that would delete an asset first.
+    assert "--clobber" not in upload
     removed = [call[2] for call in publication.calls() if call[0] == "delete-asset"]
     assert sorted(removed) == LAST_NIGHT
-    assert all(
-        index > upload for index, verb in enumerate(verbs) if verb == "delete-asset"
-    )
+    assert verbs.index("upload") < verbs.index("delete-asset")
     edit = next(call for call in publication.calls() if call[0] == "edit")
     assert _option(edit, "--title").endswith("rocm10.2.0.torch2.15")
     assert VERSION in Path(_option(edit, "--notes-file")).read_text()
+    # A draft that an interrupted first night left behind is published.
+    assert "--draft=false" in edit
+
+
+def test_version_is_published_once(publication: Publication) -> None:
+    """A second publication of one version leaves its wheels and notes alone."""
+    publication.wheels(TONIGHT)
+    publication.assets.write_text("\n".join(TONIGHT) + "\n")
+
+    done = publication.publish()
+
+    assert done.returncode == 0, done.stderr
+    assert "::notice::" in done.stdout
+    verbs = publication.verbs()
+    assert "upload" not in verbs and "delete-asset" not in verbs
+    edit = next(call for call in publication.calls() if call[0] == "edit")
+    assert "--draft=false" in edit
+    assert "--notes-file" not in edit and "--title" not in edit
+
+
+def test_publication_that_was_cut_short_is_completed(
+    publication: Publication,
+) -> None:
+    """Only the wheel that is missing goes up; the one in place is not touched."""
+    publication.wheels(TONIGHT)
+    publication.assets.write_text("\n".join([TONIGHT[0], *LAST_NIGHT]) + "\n")
+
+    done = publication.publish()
+
+    assert done.returncode == 0, done.stderr
+    upload = next(call for call in publication.calls() if call[0] == "upload")
+    assert [Path(arg).name for arg in upload if arg.endswith(".whl")] == [TONIGHT[1]]
+    removed = [call[2] for call in publication.calls() if call[0] == "delete-asset"]
+    assert sorted(removed) == LAST_NIGHT
 
 
 def test_failed_upload_leaves_last_night_in_place(publication: Publication) -> None:

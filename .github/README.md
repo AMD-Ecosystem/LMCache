@@ -70,7 +70,8 @@ Each night `AMD Nightly` builds LMCache's ROCm wheels from `dev` and from
 every `for-upstream/` branch and tests them, first by importing them in a
 clean container and then by running their kernels on an emulated AMD GPU in a
 QEMU guest. A branch that cannot build ROCm wheels yet is skipped; that is
-`dev` until upstream has the ROCm 10.2 wheel build.
+`dev` until upstream has both the ROCm 10.2 wheel build and its emulated-GPU
+test.
 
 One branch is published: the wheels branch, named in
 [`amd/wheels-branch.txt`](amd/wheels-branch.txt). Its wheels from a night

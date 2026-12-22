@@ -4,8 +4,13 @@
 # The release is named nightly-<local>, after the local version label the
 # wheels carry. The first night creates it. Every later night uploads its
 # wheels, rewrites the title and the notes, and only then removes the wheels
-# of earlier nights, so the release is never without wheels and a failure
-# part-way leaves the previous night's in place.
+# of earlier nights.
+#
+# A wheel is uploaded once and never replaced. The release is therefore never
+# without wheels, and a failure part-way leaves the previous night's in place.
+# It also means a version is published once: publishing it again leaves its
+# wheels and the notes as they are, and only completes a publication that was
+# cut short.
 #
 # Usage: amd_publish_nightly.sh WHEEL_DIR
 #
@@ -64,18 +69,43 @@ pip install lmcache==${VERSION} --no-deps \\
 \`\`\`
 EOF
 
-if ! gh release view "${tag}" "${repo[@]}" > /dev/null 2>&1; then
+if ! listing=$(gh release view "${tag}" "${repo[@]}" --json assets \
+  --jq '.assets[].name' 2> /dev/null); then
   gh release create "${tag}" "${repo[@]}" --title "${title}" \
     --notes-file "${notes}" --prerelease "${wheels[@]}"
   exit 0
 fi
 
-# Tonight's wheels first: a failure from here on leaves last night's in place.
-gh release upload "${tag}" "${wheels[@]}" --clobber "${repo[@]}"
-gh release edit "${tag}" "${repo[@]}" --title "${title}" --notes-file "${notes}"
-gh release view "${tag}" "${repo[@]}" --json assets --jq '.assets[].name' |
-  while IFS= read -r name; do
-    if [ ! -e "${wheel_dir}/${name}" ]; then
-      gh release delete-asset "${tag}" "${name}" --yes "${repo[@]}" < /dev/null
-    fi
-  done
+declare -A published=() tonight=()
+while IFS= read -r name; do
+  if [ -n "${name}" ]; then
+    published["${name}"]=1
+  fi
+done <<< "${listing}"
+
+missing=()
+for wheel in "${wheels[@]}"; do
+  name=$(basename -- "${wheel}")
+  tonight["${name}"]=1
+  if [ -z "${published[${name}]:-}" ]; then
+    missing+=("${wheel}")
+  fi
+done
+
+# --draft=false publishes a draft that an interrupted first night left behind
+# and changes nothing on a release that is already public.
+if [ "${#missing[@]}" -gt 0 ]; then
+  gh release upload "${tag}" "${missing[@]}" "${repo[@]}"
+  gh release edit "${tag}" "${repo[@]}" --draft=false --title "${title}" \
+    --notes-file "${notes}"
+else
+  echo "::notice::${VERSION} is already on ${tag}. A version is published" \
+       "once: its wheels and the notes are left as they are."
+  gh release edit "${tag}" "${repo[@]}" --draft=false
+fi
+
+for name in "${!published[@]}"; do
+  if [ -z "${tonight[${name}]:-}" ]; then
+    gh release delete-asset "${tag}" "${name}" --yes "${repo[@]}"
+  fi
+done
