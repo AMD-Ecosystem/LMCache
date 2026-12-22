@@ -1,0 +1,164 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Tests for the plan of an AMD ROCm wheel build.
+
+Run from the repository root:
+    python -m pytest -q .github/amd/tests
+"""
+
+# Standard
+from pathlib import Path
+from types import ModuleType
+import importlib.util
+import json
+import subprocess
+import sys
+
+# Third Party
+import pytest
+
+SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "amd_wheel_plan.py"
+
+WORKFLOW = """\
+name: Build ROCm Torch 2.15 Artifacts
+on:
+    workflow_call:
+env:
+    BUILD_IMAGE: ubuntu:24.04
+    TORCH_ROCM_SPEC: torch==2.15.0+rocm10.2.0
+    EXPECTED_CXX11_ABI: "1"
+    PYTORCH_ROCM_ARCH: gfx942;gfx1250
+    ROCM_TORCH215_LOCAL_VERSION: rocm10.2.0.torch2.15
+jobs:
+    build-rocm-torch215-artifacts:
+        runs-on: ubuntu-24.04
+        strategy:
+            matrix:
+                include:
+                    - python: "3.12"
+                      abi: cp312
+                    - python: "3.14"
+                      abi: cp314
+        steps:
+            - run: "true"
+"""
+
+
+def _load() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("amd_wheel_plan", SCRIPT)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+plan = _load()
+
+
+def _source(root: Path, workflow: str = WORKFLOW, without: str = "") -> Path:
+    """Write a branch's files under ``root``, leaving ``without`` out."""
+    for relative in (*plan.BUILD_FILES, plan.GPU_FILE):
+        if str(relative) == without:
+            continue
+        path = root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(workflow if relative == plan.BUILD_WORKFLOW else "")
+    return root
+
+
+def test_branch_with_the_wheel_build_is_planned_from_its_own_workflow(
+    tmp_path: Path,
+) -> None:
+    """The pins and the Python matrix are the branch's, not this script's."""
+    result = plan.plan_wheels(_source(tmp_path), "v0.5.9", ".dev20261222")
+
+    assert result.buildable
+    assert result.missing == []
+    assert result.env["TORCH_ROCM_SPEC"] == "torch==2.15.0+rocm10.2.0"
+    assert result.env["EXPECTED_CXX11_ABI"] == "1"
+    assert result.env["PYTORCH_ROCM_ARCH"] == "gfx942;gfx1250"
+    assert result.matrix == [
+        {"python": "3.12", "abi": "cp312"},
+        {"python": "3.14", "abi": "cp314"},
+    ]
+    assert result.gpu_abi == "cp314"
+    assert result.version == "0.5.10.dev20261222+rocm10.2.0.torch2.15"
+
+
+def test_branch_without_a_build_file_is_not_buildable(tmp_path: Path) -> None:
+    """A branch that lacks any file the build runs is reported, not built."""
+    for relative in plan.BUILD_FILES:
+        root = tmp_path / relative.name
+        result = plan.plan_wheels(
+            _source(root, without=str(relative)), "v0.5.9", ".dev0"
+        )
+        assert not result.buildable, relative
+        assert result.missing == [str(relative)]
+        assert result.gpu_abi == ""
+
+
+def test_gpu_test_needs_the_script_and_a_wheel_for_the_guest(tmp_path: Path) -> None:
+    """No GPU test without its script, or without the guest's CPython ABI."""
+    no_script = plan.plan_wheels(
+        _source(tmp_path / "a", without=str(plan.GPU_FILE)), "v0.5.9", ".dev0"
+    )
+    assert no_script.buildable and no_script.gpu_abi == ""
+
+    cp312_only = WORKFLOW.replace(
+        '                    - python: "3.14"\n                      abi: cp314\n', ""
+    )
+    no_abi = plan.plan_wheels(_source(tmp_path / "b", cp312_only), "v0.5.9", ".dev0")
+    assert no_abi.buildable and no_abi.gpu_abi == ""
+
+
+@pytest.mark.parametrize(
+    ("tag", "suffix", "expected"),
+    [
+        ("v0.5.9", ".dev20261222", "0.5.10.dev20261222+rocm"),
+        ("v0.5.9", ".dev0", "0.5.10.dev0+rocm"),
+        ("v1.2.99", ".dev7", "1.2.100.dev7+rocm"),
+    ],
+)
+def test_dev_version_is_ahead_of_the_last_release(
+    tag: str, suffix: str, expected: str
+) -> None:
+    """A fork build sorts after the release it follows and before the next."""
+    assert plan.dev_version(tag, suffix, "rocm") == expected
+
+
+@pytest.mark.parametrize(
+    ("tag", "suffix"),
+    [("0.5.9", ".dev0"), ("v0.5", ".dev0"), ("v0.6.0rc2", ".dev0"), ("v0.5.9", "dev1")],
+)
+def test_dev_version_rejects_what_it_cannot_order(tag: str, suffix: str) -> None:
+    """Only a stable release tag and a .devN suffix give a valid version."""
+    with pytest.raises(ValueError):
+        plan.dev_version(tag, suffix, "rocm")
+
+
+def test_plan_command_writes_step_outputs(tmp_path: Path) -> None:
+    """The workflow appends the command's output to GITHUB_OUTPUT as is."""
+    done = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT),
+            "plan",
+            "--source",
+            str(_source(tmp_path)),
+            "--latest-tag",
+            "v0.5.9",
+            "--version-suffix",
+            ".dev20261222",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    outputs = dict(line.split("=", 1) for line in done.stdout.splitlines())
+
+    assert outputs["buildable"] == "true"
+    assert outputs["gpu_abi"] == "cp314"
+    assert outputs["missing"] == ""
+    assert outputs["version"] == "0.5.10.dev20261222+rocm10.2.0.torch2.15"
+    assert json.loads(outputs["env"])["BUILD_IMAGE"] == "ubuntu:24.04"
+    assert [leg["abi"] for leg in json.loads(outputs["matrix"])] == ["cp312", "cp314"]

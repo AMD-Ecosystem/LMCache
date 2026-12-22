@@ -1,0 +1,302 @@
+name: AMD ROCm Wheels
+
+# AMD fork only; see .github/amd/docs/amd-ci.md.
+#
+# Builds the ROCm wheels of one branch of this repository and tests them: an
+# import test in a clean container, then a kernel test on an emulated gfx1250
+# in a QEMU guest. The build is the branch's own: its scripts under
+# .github/scripts, with the pins and the CPython versions of its
+# build_rocm_torch215_artifacts.yml. This workflow chooses the branch and the
+# version, and runs those scripts.
+
+on:
+    workflow_call:
+        inputs:
+            ref:
+                description: Branch to build. Empty builds the wheels branch.
+                type: string
+                default: ""
+            version-suffix:
+                description: Development suffix of the wheel version, as .devN.
+                type: string
+                default: .dev0
+            required:
+                description: Fail, not skip, when the branch cannot build ROCm wheels.
+                type: boolean
+                default: false
+        outputs:
+            built:
+                description: Whether the branch could build ROCm wheels.
+                value: ${{ jobs.plan.outputs.buildable }}
+            slug:
+                description: The branch name as it appears in artifact names.
+                value: ${{ jobs.plan.outputs.slug }}
+            version:
+                description: The version of the wheels.
+                value: ${{ jobs.plan.outputs.version }}
+    workflow_dispatch:
+        inputs:
+            ref:
+                description: Branch to build. Empty builds the wheels branch.
+                type: string
+                default: ""
+            version-suffix:
+                description: Development suffix of the wheel version, as .devN.
+                type: string
+                default: .dev0
+    # A change to this workflow or to what it reads is tried on the wheels
+    # branch before it is merged.
+    pull_request:
+        branches:
+            - dev-amd
+        paths:
+            - .github/workflows/amd-rocm-wheels.yml
+            - .github/amd/scripts/amd_wheel_plan.py
+            - .github/amd/wheels-branch.txt
+
+env:
+    UPSTREAM_REPOSITORY: LMCache/LMCache
+    # Docker Hub turns away anonymous pulls from hosted runners often enough
+    # to fail a night, and the fork has no Docker Hub login. An official image,
+    # which is named without a registry, is pulled from Docker's own copy on
+    # Amazon ECR Public instead.
+    OFFICIAL_IMAGE_MIRROR: public.ecr.aws/docker/library
+
+defaults:
+    run:
+        shell: bash
+
+permissions:
+    contents: read
+
+concurrency:
+    group: amd-rocm-wheels-${{ github.event_name }}-${{ inputs.ref || github.ref }}
+    cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+    plan:
+        name: Plan
+        runs-on: ubuntu-24.04
+        timeout-minutes: 10
+        outputs:
+            ref: ${{ steps.branch.outputs.ref }}
+            slug: ${{ steps.branch.outputs.slug }}
+            sha: ${{ steps.plan.outputs.sha }}
+            buildable: ${{ steps.plan.outputs.buildable }}
+            env: ${{ steps.plan.outputs.env }}
+            matrix: ${{ steps.plan.outputs.matrix }}
+            gpu_abi: ${{ steps.plan.outputs.gpu_abi }}
+            version: ${{ steps.plan.outputs.version }}
+        steps:
+            - name: Harden Runner
+              uses: step-security/harden-runner@20cf305ff2072d973412fa9b1e3a4f227bda3c76 # v2.14.0
+              with:
+                  egress-policy: audit
+
+            - name: Check out this workflow's commit
+              uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+              with:
+                  persist-credentials: false
+
+            - name: Choose the branch
+              id: branch
+              env:
+                  REF: ${{ inputs.ref }}
+              run: |
+                  set -euo pipefail
+                  ref="${REF}"
+                  if [ -z "${ref}" ]; then
+                    ref=$(grep -v '^#' .github/amd/wheels-branch.txt | grep -m 1 .)
+                  fi
+                  echo "ref=${ref}" >> "$GITHUB_OUTPUT"
+                  echo "slug=${ref//\//-}" >> "$GITHUB_OUTPUT"
+
+            - name: Check out the branch
+              uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+              with:
+                  ref: ${{ steps.branch.outputs.ref }}
+                  path: src
+                  persist-credentials: false
+
+            - name: Setup Python
+              uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+              with:
+                  python-version: "3.12"
+
+            # Without a ref the wheels branch is built, and it has to build.
+            - name: Plan the build
+              id: plan
+              env:
+                  BRANCH: ${{ steps.branch.outputs.ref }}
+                  REQUIRED: ${{ inputs.required || !inputs.ref }}
+                  VERSION_SUFFIX: ${{ inputs.version-suffix || '.dev0' }}
+              run: |
+                  set -euo pipefail
+                  python -m pip install --quiet "pyyaml>=6,<7"
+                  latest_tag=$(git ls-remote --tags --refs \
+                      "https://github.com/${UPSTREAM_REPOSITORY}.git" 'v[0-9]*' \
+                    | sed 's#.*refs/tags/##' \
+                    | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)
+                  python .github/amd/scripts/amd_wheel_plan.py plan --source src \
+                    --latest-tag "${latest_tag}" \
+                    --version-suffix "${VERSION_SUFFIX}" | tee plan.txt
+                  cat plan.txt >> "$GITHUB_OUTPUT"
+                  echo "sha=$(git -C src rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+                  if grep -qx 'buildable=false' plan.txt; then
+                    missing=$(sed -n 's/^missing=//p' plan.txt)
+                    if [ "${REQUIRED}" = true ]; then
+                      echo "::error::${BRANCH} cannot build ROCm wheels: it lacks ${missing}"
+                      exit 1
+                    fi
+                    echo "::notice::${BRANCH} is skipped: it cannot build ROCm wheels, lacking ${missing}"
+                  fi
+
+    build:
+        name: Build (${{ matrix.abi }})
+        needs: plan
+        if: needs.plan.outputs.buildable == 'true'
+        runs-on: ubuntu-24.04
+        timeout-minutes: 60
+        strategy:
+            fail-fast: false
+            matrix:
+                include: ${{ fromJSON(needs.plan.outputs.matrix) }}
+        env:
+            PINS: ${{ needs.plan.outputs.env }}
+            PYTHON_VERSION: ${{ matrix.python }}
+            EXPECTED_PYTHON_ABI: ${{ matrix.abi }}
+            SETUPTOOLS_SCM_PRETEND_VERSION: ${{ needs.plan.outputs.version }}
+        steps:
+            - name: Harden Runner
+              uses: step-security/harden-runner@20cf305ff2072d973412fa9b1e3a4f227bda3c76 # v2.14.0
+              with:
+                  disable-sudo-and-containers: false
+                  egress-policy: audit
+
+            - name: Check out the branch
+              uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+              with:
+                  ref: ${{ needs.plan.outputs.sha }}
+                  persist-credentials: false
+
+            - name: Free disk space
+              uses: ./.github/actions/free-disk-space
+
+            # The containers get every pin of the branch's workflow except the
+            # two that configure the runner itself.
+            - name: Write the branch's pins for the containers
+              run: |
+                  set -euo pipefail
+                  jq -r 'del(.LC_ALL, .BUILD_IMAGE) | to_entries[] | "\(.key)=\(.value)"' \
+                    <<< "${PINS}" > "${RUNNER_TEMP}/pins.env"
+                  image=$(jq -r '.BUILD_IMAGE' <<< "${PINS}")
+                  case "${image}" in
+                    */*) ;;
+                    *) image="${OFFICIAL_IMAGE_MIRROR}/${image}" ;;
+                  esac
+                  echo "BUILD_IMAGE=${image}" >> "$GITHUB_ENV"
+                  echo "MANYLINUX_PLATFORM=$(jq -r '.MANYLINUX_PLATFORM' <<< "${PINS}")" >> "$GITHUB_ENV"
+
+            - name: Build the wheel
+              run: |
+                  docker run --rm --env-file "${RUNNER_TEMP}/pins.env" \
+                    -e PYTHON_VERSION -e EXPECTED_PYTHON_ABI \
+                    -e SETUPTOOLS_SCM_PRETEND_VERSION \
+                    -v "${PWD}:/work/LMCache" \
+                    "${BUILD_IMAGE}" \
+                    /work/LMCache/.github/scripts/build_rocm_torch215_wheel.sh
+
+            # A second container with only what `pip install torch` gives a
+            # user: importing the extensions there catches a torch ABI mismatch
+            # and an unresolved runtime library.
+            - name: Import the wheel in a clean container
+              env:
+                  EXPECTED_WHEEL_TAG: ${{ matrix.abi }}-${{ matrix.abi }}-${{ env.MANYLINUX_PLATFORM }}
+              run: |
+                  docker run --rm --env-file "${RUNNER_TEMP}/pins.env" \
+                    -e PYTHON_VERSION -e EXPECTED_PYTHON_ABI -e EXPECTED_WHEEL_TAG \
+                    -v "${PWD}/dist_rocm_torch215:/wheel:ro" \
+                    -v "${PWD}/.github/scripts:/scripts:ro" \
+                    "${BUILD_IMAGE}" bash -c '
+                      set -euo pipefail
+                      /scripts/setup_rocm_torch_env.sh /opt/venv
+                      py=/opt/venv/bin/python
+                      "${py}" -m pip install \
+                        -r /scripts/rocm_wheel_smoke_requirements.txt
+                      "${py}" -m pip install --no-deps /wheel/*.whl
+                      cd /tmp
+                      "${py}" /scripts/validate_rocm_torch_wheel.py
+                    '
+
+            - name: Upload the wheel
+              uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+              with:
+                  name: amd-rocm-wheels-${{ needs.plan.outputs.slug }}-${{ matrix.abi }}
+                  path: dist_rocm_torch215/*.whl
+                  if-no-files-found: error
+
+    # The build job proves that the wheel loads. This one runs its kernels, on
+    # the one GPU generation the emulator presents to a guest driver. The
+    # emulation is functional: it says nothing about speed.
+    gpu:
+        name: Emulated gfx1250 (${{ needs.plan.outputs.gpu_abi }})
+        needs: [plan, build]
+        if: needs.plan.outputs.gpu_abi != ''
+        runs-on: ubuntu-24.04
+        timeout-minutes: 60
+        steps:
+            - name: Harden Runner
+              uses: step-security/harden-runner@20cf305ff2072d973412fa9b1e3a4f227bda3c76 # v2.14.0
+              with:
+                  disable-sudo-and-containers: false
+                  egress-policy: audit
+
+            - name: Check out the branch
+              uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+              with:
+                  ref: ${{ needs.plan.outputs.sha }}
+                  persist-credentials: false
+
+            - name: Free disk space
+              uses: ./.github/actions/free-disk-space
+
+            - name: Fetch the wheel for the guest's CPython
+              uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+              with:
+                  name: amd-rocm-wheels-${{ needs.plan.outputs.slug }}-${{ needs.plan.outputs.gpu_abi }}
+                  path: guest/wheel
+
+            - name: Stage the branch's test for the guest
+              run: |
+                  cp .github/scripts/test_rocm_wheel_on_gpu.sh \
+                     .github/scripts/validate_rocm_torch_wheel.py \
+                     .github/scripts/rocm_wheel_smoke_requirements.txt guest/
+
+            # qemu-tool's default fleet with a single guest. Its images are
+            # named on ghcr.io, under the tags qemu-tool 4.0.0 pins.
+            - name: Boot the guest and run the wheel on its GPU
+              uses: sbates130272/qemu-tool-action@958cefee54a90b245402c94fef6266def40ef807 # v2.5.0
+              with:
+                  qemu-tool-version: "4.0.0"
+                  vm-count: 1
+                  gpu: required
+                  fleet: |
+                      qemu-ref: ghcr.io/sbates130272/batesste-ci-images-ubuntu-qemu-libvfio-user-peer-mmio:20261209.gf1eefd7-qemu.9ff9d82-vfu.9d0916c
+                      ernic-ref: ghcr.io/sbates130272/batesste-ci-images-ubuntu-rocm-ernic:20261209.gf1eefd7-ernic.2bf1d19-vfu.9d0916c
+                      rocjitsu-ref: ghcr.io/sbates130272/batesste-ci-images-ubuntu-rocm-rocjitsu:20261209.gf1eefd7-rocjitsu.c1beef0
+                      sdxi-image: ghcr.io/sbates130272/batesste-ci-images-ubuntu-rocm-sdxi:20261209.gf1eefd7-sdxi.fc99487
+                      backing-ref: ghcr.io/sbates130272/qemu-tool-qcow-images:rocm-golden-20261215.g22926c9
+                  copy: |
+                      guest:lmcache-wheel-test
+                  env: |
+                      ROCM_GPU_ARCH=gfx1250
+                      ROCM_WHEEL_INDEX=${{ fromJSON(needs.plan.outputs.env).ROCM_WHEEL_INDEX }}
+                      PYTORCH_ROCM_ARCH=${{ fromJSON(needs.plan.outputs.env).PYTORCH_ROCM_ARCH }}
+                      EXPECTED_TORCH_VERSION=${{ fromJSON(needs.plan.outputs.env).EXPECTED_TORCH_VERSION }}
+                      EXPECTED_TORCH_GIT_VERSION=${{ fromJSON(needs.plan.outputs.env).EXPECTED_TORCH_GIT_VERSION }}
+                      EXPECTED_HIP_VERSION=${{ fromJSON(needs.plan.outputs.env).EXPECTED_HIP_VERSION }}
+                      EXPECTED_ROCM_VERSION=${{ fromJSON(needs.plan.outputs.env).EXPECTED_ROCM_VERSION }}
+                      EXPECTED_CXX11_ABI=${{ fromJSON(needs.plan.outputs.env).EXPECTED_CXX11_ABI }}
+                      EXPECTED_PYTHON_ABI=${{ needs.plan.outputs.gpu_abi }}
+                      EXPECTED_WHEEL_TAG=${{ needs.plan.outputs.gpu_abi }}-${{ needs.plan.outputs.gpu_abi }}-${{ fromJSON(needs.plan.outputs.env).MANYLINUX_PLATFORM }}
+                  run: ./test_rocm_wheel_on_gpu.sh wheel

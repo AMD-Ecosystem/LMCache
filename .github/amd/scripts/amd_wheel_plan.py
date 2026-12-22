@@ -1,0 +1,149 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Plan a ROCm wheel build of one branch for the AMD fork's workflows.
+
+The fork's workflows are on ``dev-amd``; the wheel build is LMCache's own and
+lives on the branch being built. This script reads that branch's checkout and
+says whether it can build ROCm wheels and, if so, with which pins, for which
+CPython versions and under which version.
+
+Usage:
+    amd_wheel_plan.py plan --source DIR --latest-tag vX.Y.Z \
+        [--version-suffix .devN]
+
+``plan`` prints one ``name=value`` line per step output, for GITHUB_OUTPUT:
+``buildable``, ``missing``, ``env``, ``matrix``, ``gpu_abi`` and ``version``.
+"""
+
+# Standard
+from dataclasses import dataclass
+from pathlib import Path
+import argparse
+import json
+import re
+import sys
+
+# Third Party
+import yaml
+
+SCRIPTS = Path(".github/scripts")
+
+# The workflow upstream runs for this wheel. Its top-level ``env`` holds the
+# pins and its build job's matrix the CPython versions.
+BUILD_WORKFLOW = Path(".github/workflows/build_rocm_torch215_artifacts.yml")
+BUILD_JOB = "build-rocm-torch215-artifacts"
+
+# What a build and its import test run, all from the branch being built.
+BUILD_FILES = (
+    BUILD_WORKFLOW,
+    SCRIPTS / "build_rocm_torch215_wheel.sh",
+    SCRIPTS / "setup_rocm_torch_env.sh",
+    SCRIPTS / "validate_rocm_torch_wheel.py",
+    SCRIPTS / "rocm_wheel_smoke_requirements.txt",
+)
+
+GPU_FILE = SCRIPTS / "test_rocm_wheel_on_gpu.sh"
+
+# The CPython of the emulated-GPU guest, which decides the wheel it can run.
+GPU_ABI = "cp314"
+
+
+@dataclass(frozen=True)
+class WheelPlan:
+    """How to build the ROCm wheels of one branch.
+
+    Attributes:
+        buildable: Whether the branch holds every file in ``BUILD_FILES``.
+        missing: The files of ``BUILD_FILES`` the branch lacks.
+        env: The pins, from the top-level ``env`` of the branch's workflow.
+        matrix: One ``{"python": ..., "abi": ...}`` per wheel to build.
+        gpu_abi: The CPython ABI of the wheel to run on the emulated GPU, or
+            ``""`` when the branch has no such test or no such wheel.
+        version: The version to build the wheels under.
+    """
+
+    buildable: bool
+    missing: list[str]
+    env: dict[str, str]
+    matrix: list[dict[str, str]]
+    gpu_abi: str
+    version: str
+
+
+def dev_version(latest_tag: str, suffix: str, local: str) -> str:
+    """Return the version of a fork build that follows a release.
+
+    Args:
+        latest_tag: Upstream's newest stable release tag, ``vX.Y.Z``.
+        suffix: The development suffix, ``.devN``.
+        local: The local version label of the wheel variant.
+
+    Returns:
+        ``X.Y.(Z+1)<suffix>+<local>``.
+
+    Raises:
+        ValueError: If ``latest_tag`` or ``suffix`` has another form.
+    """
+    release = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", latest_tag)
+    if release is None:
+        raise ValueError(f"not a stable release tag: {latest_tag!r}")
+    if re.fullmatch(r"\.dev\d+", suffix) is None:
+        raise ValueError(f"not a .devN suffix: {suffix!r}")
+    major, minor, patch = (int(part) for part in release.groups())
+    return f"{major}.{minor}.{patch + 1}{suffix}+{local}"
+
+
+def plan_wheels(source: Path, latest_tag: str, suffix: str) -> WheelPlan:
+    """Plan the ROCm wheel build of the branch checked out at ``source``.
+
+    Args:
+        source: A checkout of the branch to build.
+        latest_tag: Upstream's newest stable release tag, ``vX.Y.Z``.
+        suffix: The development suffix of the version, ``.devN``.
+
+    Returns:
+        The plan. For a branch that lacks a build file it is not buildable,
+        names the missing files and holds nothing else.
+
+    Raises:
+        ValueError: If ``latest_tag`` or ``suffix`` is malformed.
+    """
+    missing = [str(path) for path in BUILD_FILES if not (source / path).is_file()]
+    if missing:
+        return WheelPlan(False, missing, {}, [], "", "")
+
+    workflow = yaml.safe_load((source / BUILD_WORKFLOW).read_text())
+    env = {name: str(value) for name, value in workflow["env"].items()}
+    matrix = [
+        {"python": str(leg["python"]), "abi": str(leg["abi"])}
+        for leg in workflow["jobs"][BUILD_JOB]["strategy"]["matrix"]["include"]
+    ]
+    has_gpu_wheel = any(leg["abi"] == GPU_ABI for leg in matrix)
+    gpu_abi = GPU_ABI if has_gpu_wheel and (source / GPU_FILE).is_file() else ""
+    version = dev_version(latest_tag, suffix, env["ROCM_TORCH215_LOCAL_VERSION"])
+    return WheelPlan(True, [], env, matrix, gpu_abi, version)
+
+
+def main(argv: list[str]) -> int:
+    """Run the command line in ``argv`` and return the exit status."""
+    parser = argparse.ArgumentParser(
+        description="Plan a ROCm wheel build for the AMD fork's workflows."
+    )
+    commands = parser.add_subparsers(dest="command", required=True)
+    plan = commands.add_parser("plan", help="plan the wheel build of a checkout")
+    plan.add_argument("--source", type=Path, required=True)
+    plan.add_argument("--latest-tag", required=True)
+    plan.add_argument("--version-suffix", default=".dev0")
+    args = parser.parse_args(argv)
+
+    result = plan_wheels(args.source, args.latest_tag, args.version_suffix)
+    print(f"buildable={str(result.buildable).lower()}")
+    print(f"missing={' '.join(result.missing)}")
+    print(f"env={json.dumps(result.env)}")
+    print(f"matrix={json.dumps(result.matrix)}")
+    print(f"gpu_abi={result.gpu_abi}")
+    print(f"version={result.version}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

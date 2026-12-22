@@ -1,0 +1,86 @@
+name: AMD CI Tests
+
+# AMD fork only; see .github/amd/docs/amd-ci.md.
+#
+# The unit tests of the fork's CI scripts, and actionlint over the fork's
+# workflows. No wheel is built. Upstream's workflows are not linted here: they
+# are not this repository's to change.
+
+on:
+    pull_request:
+        branches:
+            - dev-amd
+        paths:
+            - .github/amd/**
+            - .github/workflows/amd-*.yml
+
+defaults:
+    run:
+        shell: bash
+
+permissions:
+    contents: read
+
+concurrency:
+    group: amd-ci-tests-${{ github.ref }}
+    cancel-in-progress: true
+
+jobs:
+    tests:
+        name: Unit tests
+        runs-on: ubuntu-24.04
+        timeout-minutes: 10
+        steps:
+            - name: Harden Runner
+              uses: step-security/harden-runner@20cf305ff2072d973412fa9b1e3a4f227bda3c76 # v2.14.0
+              with:
+                  egress-policy: audit
+
+            - name: Checkout code
+              uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+              with:
+                  persist-credentials: false
+
+            - name: Setup Python
+              uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+              with:
+                  python-version: "3.12"
+
+            - name: Run the unit tests
+              run: |
+                  set -euo pipefail
+                  python -m pip install --quiet "pytest>=8,<10" "pyyaml>=6,<7"
+                  python -m pytest -q .github/amd/tests
+
+    actionlint:
+        name: actionlint
+        runs-on: ubuntu-24.04
+        timeout-minutes: 10
+        steps:
+            - name: Harden Runner
+              uses: step-security/harden-runner@20cf305ff2072d973412fa9b1e3a4f227bda3c76 # v2.14.0
+              with:
+                  disable-sudo-and-containers: false
+                  egress-policy: audit
+
+            - name: Checkout code
+              uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+              with:
+                  persist-credentials: false
+
+            # The image upstream's own lint uses, which carries shellcheck for
+            # the run steps.
+            - name: Build the actionlint image
+              run: docker build --tag actionlint - < .github/workflows/actionlint.dockerfile
+
+            - name: Lint the fork's workflows
+              run: |
+                  set -euo pipefail
+                  shopt -s nullglob
+                  files=(.github/workflows/amd-*.yml)
+                  if [ "${#files[@]}" -eq 0 ]; then
+                    echo "::error::found no AMD workflow to lint"
+                    exit 1
+                  fi
+                  docker run --rm --volume="${PWD}:/repo" --workdir=/repo \
+                    actionlint -color "${files[@]}"
