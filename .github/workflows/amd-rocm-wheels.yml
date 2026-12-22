@@ -266,8 +266,10 @@ jobs:
             - name: Upload the wheel
               uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
               with:
-                  # "+" joins the parts: the slug holds none between them, so
-                  # a pattern for one branch's wheels matches no other's.
+                  # "+" joins the parts and stands for each "/" of the
+                  # branch. A branch name holds none, and git has no branch
+                  # below another's name, so a pattern for one branch's
+                  # wheels matches no other's.
                   name: amd-rocm-wheels+${{ needs.plan.outputs.slug }}+${{ matrix.abi }}
                   path: dist_rocm_torch215/*.whl
                   if-no-files-found: error
