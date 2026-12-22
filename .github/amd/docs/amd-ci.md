@@ -107,23 +107,33 @@ only start a run on a branch whose contents you would merge.
 | Branch protection on `dev-amd` | Pull request required, linear history not required | See [Branches](#branches). |
 | Actions | Enabled | Workflows are off in a fork until an administrator enables them on the Actions tab. |
 
-Upstream's scheduled workflows have no check for the repository they run in.
-Once Actions is enabled they run in the fork every night, where they either
-need secrets the fork does not have or act on the fork itself: the stale bot
-closes its issues and pull requests, and two others open pull requests.
-Disable them:
+Upstream's scheduled workflows run from the default branch of any repository
+that has them and has Actions enabled, and most have no check for the
+repository they run in. Three need secrets the fork does not have and fail on
+every run. They are disabled here:
 
-```bash
-gh workflow disable nightly_build.yml       # needs upstream's Docker Hub login
-gh workflow disable operator_nightly.yml    # needs upstream's Docker Hub login
-gh workflow disable scorecard.yml           # needs upstream's Scorecard token
-gh workflow disable stale_bot.yml           # closes stale issues and pull requests
-gh workflow disable sync_torch_version.yml  # opens a pull request
-gh workflow disable translate_doc_zh.yml    # opens a pull request, needs an API key
-```
+| Workflow | Name on the Actions tab | In a fork |
+| --- | --- | --- |
+| `nightly_build.yml` | Build nightly container image of latest code | Fails each night at the Docker Hub login and push, after about two hours. |
+| `operator_nightly.yml` | Operator: Nightly | Fails each night at the Docker Hub login. |
+| `translate_doc_zh.yml` | Update Chinese Documentation Translations | Fails each week at its translation step, which needs upstream's API key. |
 
-`codeql.yml` needs no secret and can stay on. `weekly_full_build.yml` checks
-the repository itself.
+To disable a workflow, open it on the Actions tab and choose "Disable
+workflow" from the menu at the top right, or run
+`gh workflow disable <file>`.
+
+Three others run without failing and are left on. Each acts on the fork:
+
+- `stale_bot.yml` (Close stale issues and PRs) labels an issue or a pull
+  request of the fork stale after 60 days without activity and closes it 30
+  days later.
+- `sync_torch_version.yml` (Sync Torch Version) can open a pull request into
+  `dev`. Do not merge it: `dev` only ever takes upstream's commits.
+- `scorecard.yml` (Scorecard supply-chain security) publishes an OpenSSF
+  Scorecard result for the fork.
+
+`codeql.yml` needs no secret either. `weekly_full_build.yml` checks the
+repository itself and does nothing outside upstream.
 
 Most of upstream's pull-request workflows start only for a pull request into
 `dev` or a `release-` branch, so they do not run on one into `dev-amd`.
