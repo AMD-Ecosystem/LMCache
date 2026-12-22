@@ -270,7 +270,11 @@ def test_select_command_reads_the_files_and_the_remote_listing(tmp_path: Path) -
     ]
 
 
-@pytest.mark.parametrize("value", ["true", "True", "", "010", "1.0", "~", "2026-12-22"])
+@pytest.mark.parametrize(
+    "value",
+    # The last three are numbers to GitHub Actions and strings to PyYAML alone.
+    ["true", "True", "", "010", "1.0", "~", "2026-12-22", "1e3", "1.5e3", "0o17"],
+)
 def test_pin_that_yaml_does_not_read_as_a_string_is_refused(
     tmp_path: Path, value: str
 ) -> None:
@@ -291,7 +295,8 @@ def test_quoted_pin_is_passed_as_its_text(tmp_path: Path) -> None:
         '    EXPECTED_CXX11_ABI: "1"\n'
         '    A_FLAG: "true"\n'
         '    AN_EMPTY_PIN: ""\n'
-        '    A_LEADING_ZERO: "010"\n',
+        '    A_LEADING_ZERO: "010"\n'
+        '    AN_EXPONENT: "1e3"\n',
     )
 
     result = plan.plan_wheels(_source(tmp_path, workflow), "v0.5.9", ".dev0")
@@ -299,6 +304,7 @@ def test_quoted_pin_is_passed_as_its_text(tmp_path: Path) -> None:
     assert result.env["A_FLAG"] == "true"
     assert result.env["AN_EMPTY_PIN"] == ""
     assert result.env["A_LEADING_ZERO"] == "010"
+    assert result.env["AN_EXPONENT"] == "1e3"
 
 
 def test_only_a_refusal_becomes_an_error_line(tmp_path: Path) -> None:
