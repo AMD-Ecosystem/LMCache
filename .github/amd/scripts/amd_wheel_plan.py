@@ -10,13 +10,16 @@ Usage:
     amd_wheel_plan.py slug BRANCH
     amd_wheel_plan.py plan --source DIR --latest-tag vX.Y.Z \
         [--version-suffix .devN]
+    amd_wheel_plan.py select --list FILE --wheels-branch-file FILE \
+        --heads FILE [--branches "NAME ..."]
 
 Each command prints one ``name=value`` line per step output, for
 GITHUB_OUTPUT. ``slug`` prints ``slug``, the branch name as artifact names
 hold it. ``plan`` prints ``buildable``, ``missing``, ``env``, ``matrix``,
-``gpu_abi`` and ``version``. A value the script refuses is reported as an
-``::error::`` line on stderr, with exit status 1; any other fault keeps its
-traceback.
+``gpu_abi`` and ``version``. ``select`` resolves a nightly's branch list
+against ``git ls-remote --heads`` output and prints ``wheels_branch`` and
+``branches``. A value the script refuses is reported as an ``::error::`` line
+on stderr, with exit status 1; any other fault keeps its traceback.
 """
 
 # Standard
@@ -208,6 +211,87 @@ def plan_wheels(source: Path, latest_tag: str, suffix: str) -> WheelPlan:
     return WheelPlan(True, [], env, matrix, gpu_abi, version)
 
 
+# The most branches one nightly builds besides the wheels branch.
+MAX_BRANCHES = 12
+
+
+@dataclass(frozen=True)
+class BranchSelection:
+    """The branches a nightly builds besides the wheels branch.
+
+    Attributes:
+        branches: The branches to build, in the order they were listed.
+        absent: Listed names that are not branches of the repository.
+        refused: Branches a prefix matched whose names are not plain, and so
+            cannot be built.
+    """
+
+    branches: list[str]
+    absent: list[str]
+    refused: list[str]
+
+
+def select_branches(
+    patterns: list[str], heads: list[str], wheels_branch: str
+) -> BranchSelection:
+    """Resolve a list of branch names and prefixes against the repository.
+
+    Args:
+        patterns: Branch names, or ``<prefix>/*`` for every branch under a
+            prefix.
+        heads: The names of the repository's branches.
+        wheels_branch: The wheels branch, which is left out of the result
+            because the nightly builds it in a job of its own.
+
+    Returns:
+        The branches to build, each once; the listed names that do not exist;
+        and the branches a prefix matched that are left out because their
+        names are not plain. A prefix that matches nothing is not reported.
+
+    Raises:
+        PlanError: If a pattern or the wheels branch is not a plain branch
+            name, if the wheels branch does not exist, or if more than
+            ``MAX_BRANCHES`` branches are selected.
+    """
+    artifact_slug(wheels_branch)
+    if wheels_branch not in heads:
+        raise PlanError(f"the wheels branch {wheels_branch!r} does not exist")
+
+    branches: list[str] = []
+    absent: list[str] = []
+    refused: list[str] = []
+    for pattern in patterns:
+        prefix = pattern.removesuffix("/*")
+        if _BRANCH_NAME.fullmatch(prefix) is None:
+            raise PlanError(f"not a branch name: {pattern!r}")
+        if pattern.endswith("/*"):
+            matches = sorted(name for name in heads if name.startswith(prefix + "/"))
+        elif pattern in heads:
+            matches = [pattern]
+        else:
+            matches = []
+            absent.append(pattern)
+        for name in matches:
+            if _BRANCH_NAME.fullmatch(name) is None:
+                # Nobody listed this name, so it does not stop the night.
+                if name not in refused:
+                    refused.append(name)
+            elif name != wheels_branch and name not in branches:
+                branches.append(name)
+    if len(branches) > MAX_BRANCHES:
+        raise PlanError(
+            f"{len(branches)} branches selected; one run builds at most "
+            f"{MAX_BRANCHES} besides the wheels branch"
+        )
+    return BranchSelection(branches, absent, refused)
+
+
+def _names(text: str) -> list[str]:
+    """Return the entries of a list file: its lines, without comments."""
+    lines = (line.strip() for line in text.splitlines())
+    return [line for line in lines if line and not line.startswith("#")]
+
+
 def _strings(values: dict[str, object], what: str) -> dict[str, str]:
     """Return ``values`` once every one of them is a string in YAML.
 
@@ -238,6 +322,11 @@ def main(argv: list[str]) -> int:
     plan.add_argument("--source", type=Path, required=True)
     plan.add_argument("--latest-tag", required=True)
     plan.add_argument("--version-suffix", default=".dev0")
+    select = commands.add_parser("select", help="choose a nightly's branches")
+    select.add_argument("--list", type=Path, required=True)
+    select.add_argument("--wheels-branch-file", type=Path, required=True)
+    select.add_argument("--heads", type=Path, required=True)
+    select.add_argument("--branches", default="")
     args = parser.parse_args(argv)
 
     try:
@@ -251,6 +340,34 @@ def _run(args: argparse.Namespace) -> int:
     """Run one parsed command and return the exit status."""
     if args.command == "slug":
         print(f"slug={artifact_slug(args.branch)}")
+        return 0
+
+    if args.command == "select":
+        patterns = args.branches.split() or _names(args.list.read_text())
+        # One branch per line, and only "\n" ends a line: git allows other
+        # line-breaking characters in a name.
+        heads = [
+            line.split("refs/heads/", 1)[1]
+            for line in args.heads.read_text().split("\n")
+            if line
+        ]
+        named = _names(args.wheels_branch_file.read_text())
+        if len(named) != 1:
+            raise PlanError(
+                f"{args.wheels_branch_file} has to name exactly one branch; "
+                f"it names {len(named)}"
+            )
+        wheels_branch = named[0]
+        chosen = select_branches(patterns, heads, wheels_branch)
+        for name in chosen.absent:
+            print(f"::warning::{name} is listed but is not a branch", file=sys.stderr)
+        for name in chosen.refused:
+            print(
+                f"::warning::{name!r} is not a plain branch name and is not built",
+                file=sys.stderr,
+            )
+        print(f"wheels_branch={wheels_branch}")
+        print(f"branches={json.dumps(chosen.branches)}")
         return 0
 
     result = plan_wheels(args.source, args.latest_tag, args.version_suffix)
