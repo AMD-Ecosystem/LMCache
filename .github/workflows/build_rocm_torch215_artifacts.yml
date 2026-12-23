@@ -10,7 +10,7 @@ name: Build ROCm Torch 2.15 Artifacts
 # `pip install torch` gives a user. A second job then runs the cp314 wheel's
 # kernels on an emulated gfx1250 in a QEMU guest.
 #
-# Built on `full` PRs only; no release publishes this wheel yet.
+# Built on `full` PRs and on manual dispatch. No release publishes it yet.
 
 on:
     workflow_call:
