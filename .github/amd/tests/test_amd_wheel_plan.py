@@ -10,6 +10,7 @@ from pathlib import Path
 from types import ModuleType
 import importlib.util
 import json
+import re
 import subprocess
 import sys
 
@@ -515,3 +516,18 @@ def test_nightly_list_holds_plain_names_and_prefixes() -> None:
     assert lines
     for line in lines:
         assert plan.artifact_slug(line.removesuffix("/*"))
+
+
+WHEEL_WORKFLOW = SCRIPT.parents[2] / "workflows" / "amd-rocm-wheels.yml"
+
+
+def test_wheel_workflow_runs_exactly_the_branch_files_the_plan_checks() -> None:
+    """A branch is buildable if and only if it has what the jobs run from it."""
+    # The fork's own scripts are under .github/amd/scripts and are not the
+    # branch's; a container sees the branch's as /scripts.
+    used = set(
+        re.findall(r"(?<!amd/)scripts/(\w+\.(?:sh|py|txt))", WHEEL_WORKFLOW.read_text())
+    )
+    checked = {path.name for path in (*plan.BUILD_FILES, plan.GPU_FILE)}
+
+    assert used == checked - {plan.BUILD_WORKFLOW.name}
