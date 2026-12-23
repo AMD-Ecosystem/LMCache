@@ -273,8 +273,27 @@ def test_select_command_reads_the_files_and_the_remote_listing(tmp_path: Path) -
 
 @pytest.mark.parametrize(
     "value",
-    # The last three are numbers to GitHub Actions and strings to PyYAML alone.
-    ["true", "True", "", "010", "1.0", "~", "2026-12-22", "1e3", "1.5e3", "0o17"],
+    # From "1e3" on, each is a number to GitHub Actions and a string to PyYAML.
+    [
+        "true",
+        "True",
+        "NULL",
+        "",
+        "~",
+        "010",
+        "0x1F",
+        "+1",
+        "1.0",
+        ".inf",
+        "2026-12-22",
+        "1e3",
+        "1.5e3",
+        "0o17",
+        "08",
+        "0089",
+        "-.5",
+        "+.5",
+    ],
 )
 def test_pin_that_yaml_does_not_read_as_a_string_is_refused(
     tmp_path: Path, value: str
@@ -297,7 +316,10 @@ def test_quoted_pin_is_passed_as_its_text(tmp_path: Path) -> None:
         '    A_FLAG: "true"\n'
         '    AN_EMPTY_PIN: ""\n'
         '    A_LEADING_ZERO: "010"\n'
-        '    AN_EXPONENT: "1e3"\n',
+        '    AN_EXPONENT: "1e3"\n'
+        "    A_VERSION: 10.2.0\n"
+        "    A_BUILD: 2.15.0+rocm10.2.0\n"
+        "    AN_IMAGE: ubuntu:24.04\n",
     )
 
     result = plan.plan_wheels(_source(tmp_path, workflow), "v0.5.9", ".dev0")
@@ -306,6 +328,10 @@ def test_quoted_pin_is_passed_as_its_text(tmp_path: Path) -> None:
     assert result.env["AN_EMPTY_PIN"] == ""
     assert result.env["A_LEADING_ZERO"] == "010"
     assert result.env["AN_EXPONENT"] == "1e3"
+    # Plain values that no schema reads as anything but a string need no quotes.
+    assert result.env["A_VERSION"] == "10.2.0"
+    assert result.env["A_BUILD"] == "2.15.0+rocm10.2.0"
+    assert result.env["AN_IMAGE"] == "ubuntu:24.04"
 
 
 def test_only_a_refusal_becomes_an_error_line(tmp_path: Path) -> None:
