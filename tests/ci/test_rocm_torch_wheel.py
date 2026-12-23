@@ -110,10 +110,11 @@ def test_validator_has_no_built_in_expectation(tmp_path: Path, name: str) -> Non
 
 
 def test_validator_imports_only_modules_the_package_has() -> None:
-    """Every LMCache module the validator imports is in the package.
+    """Every LMCache module named in a validator import is in the package.
 
     The validator's GPU check does not run in the unit tests, so a change that
-    removes a module it imports would otherwise pass them.
+    removes a module it imports would otherwise pass them. Only the module
+    after ``import`` or ``from`` is looked up, not the names taken from it.
     """
     imported: set[str] = set()
     for node in ast.walk(ast.parse(VALIDATOR.read_text())):
@@ -125,11 +126,8 @@ def test_validator_imports_only_modules_the_package_has() -> None:
 
     assert modules
     for module in sorted(modules):
-        parts = module.split(".")[1:]
-        assert (
-            lmcache_path(*parts, "__init__.py").is_file()
-            or lmcache_path(*parts).with_suffix(".py").is_file()
-        ), module
+        path = lmcache_path(*module.split(".")[1:])
+        assert path.is_dir() or path.with_suffix(".py").is_file(), module
 
 
 @pytest.mark.parametrize(
