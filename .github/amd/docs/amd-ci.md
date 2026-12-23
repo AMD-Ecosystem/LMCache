@@ -196,12 +196,17 @@ version.
 
 A version is published once. Publishing the same version again, which a
 second run with `-f publish=true` on one UTC day does, replaces none of its
-wheels, whatever commit that run built, and leaves notes that name the
-version as they are. It only completes a publication that was cut short: it
-uploads a wheel that is missing, writes the title and the notes if they still
-name another night, and removes the wheels of earlier nights. To publish
-other wheels under that day's version, delete its wheels from the release by
-hand first.
+wheels, whatever commit that run built. It only completes a publication that
+was cut short: it uploads a wheel that is missing and removes the wheels of
+earlier nights. To publish other wheels under that day's version, delete its
+wheels from the release by hand first.
+
+The title and the notes are written whenever a wheel is uploaded, and also
+when every wheel is there but the notes do not name the version; notes that
+name it are otherwise left as they are. Notes describe the run that wrote
+them. If the wheels branch moved between two runs on one day, they can
+therefore name a later commit than the one the wheels on the release were
+built from.
 
 A night in which the wheels branch does not pass publishes nothing, and the
 previous night's wheels stay. A run started by hand publishes only with

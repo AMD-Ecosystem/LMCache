@@ -9,10 +9,13 @@
 # A wheel is uploaded once and never replaced. The release is therefore never
 # without wheels, and a failure part-way leaves the previous night's in place.
 # It also means a version is published once: publishing it again replaces
-# none of its wheels and leaves notes that name it as they are. It only
-# completes a publication that was cut short: it uploads a wheel that is
-# missing, writes the notes if they still name another night, and removes the
-# wheels of earlier nights.
+# none of its wheels. It only completes a publication that was cut short: it
+# uploads a wheel that is missing and removes the wheels of earlier nights.
+#
+# The title and the notes are written whenever a wheel is uploaded, and also
+# when every wheel is there but the notes do not name the version. They
+# describe the run that writes them, which on a repeat can have built a later
+# commit than the wheels already on the release.
 #
 # Usage: amd_publish_nightly.sh WHEEL_DIR
 #
