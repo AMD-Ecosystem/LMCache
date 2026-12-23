@@ -1,0 +1,5 @@
+# The wheels branch: the one branch of this repository that the AMD ROCm
+# Wheels workflow builds when it is given no ref, as on a pull request, and
+# that has to be able to build ROCm wheels. Exactly one name.
+# See .github/amd/docs/amd-ci.md.
+for-upstream/ci/rocm-emulated-gpu-test

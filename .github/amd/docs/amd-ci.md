@@ -1,8 +1,10 @@
 # AMD CI on the ROCm fork
 
 This is for maintainers of AMD's fork of LMCache, `AMD-Ecosystem/LMCache`. It
-covers the branches and the repository settings the fork needs. The fork's
-front page is [`.github/README.md`](../../README.md).
+covers the branches, the `AMD ROCm Wheels` workflow
+([`amd-rocm-wheels.yml`](../../workflows/amd-rocm-wheels.yml)) and the
+repository settings the fork needs. The fork's front page is
+[`.github/README.md`](../../README.md).
 
 ## Branches
 
@@ -26,15 +28,99 @@ Merge every pull request into `dev-amd` with a merge commit. A squash or a
 rebase of a merge of upstream leaves `dev-amd` without upstream's commits, and
 the same merge is then due again.
 
+### The wheels branch
+
+[`.github/amd/wheels-branch.txt`](../wheels-branch.txt) names one branch,
+today `for-upstream/ci/rocm-emulated-gpu-test`. It is the branch that
+`AMD ROCm Wheels` builds when it is given no ref, which is what a pull request
+into `dev-amd` does. It has to be able to build ROCm wheels: a run that finds
+it cannot fails instead of skipping it, whether the run was given no ref or
+this branch by name.
+
+To change it, put the other branch's name in the file by pull request into
+`dev-amd`. The name becomes `dev` once upstream has both changes this branch
+holds: the ROCm 10.2 wheel build and the emulated-GPU test.
+
 ## Setting the fork up
 
 Once, in this order:
 
 1. Create `dev-amd` at the commit of upstream `dev`.
-2. Merge the pull requests that add the fork's files into `dev-amd`.
-3. Make `dev-amd` the default branch and protect it: require a pull request,
+2. Push the wheel build, which is meant for upstream, as the `for-upstream/`
+   branch that `wheels-branch.txt` names. It is not merged into `dev-amd`.
+3. Merge the pull requests that add the fork's files into `dev-amd`.
+4. Make `dev-amd` the default branch and protect it: require a pull request,
    do not require linear history.
-4. Apply the rest of the settings below.
+5. Apply the rest of the settings below.
+
+## What `AMD ROCm Wheels` does
+
+It builds LMCache's ROCm wheels from one branch and tests them. Its jobs:
+
+1. **Plan.** Checks the branch out and reads its
+   `.github/workflows/build_rocm_torch215_artifacts.yml`, the workflow
+   upstream runs for this wheel: the top-level `env` gives the pins (ROCm,
+   PyTorch, GPU targets, build image) and the build job's matrix gives the
+   CPython versions. Nothing is pinned a second time in the fork.
+2. **Build (`<abi>`).** One job per CPython version. It runs the branch's own
+   `build_rocm_torch215_wheel.sh` in the build image, then installs the wheel
+   into a second container that holds only PyTorch and runs the branch's
+   `validate_rocm_torch_wheel.py` there, which imports the native extensions
+   and checks the ABI. The wheel is the artifact
+   `amd-rocm-wheels+<branch>+<abi>`, with each `/` of the branch as `+`.
+3. **Emulated gfx1250.** Boots a QEMU guest with
+   [qemu-tool-action](https://github.com/sbates130272/qemu-tool-action), whose
+   rocjitsu device presents an emulated gfx1250 to the guest's `amdgpu`
+   driver, and runs the branch's `test_rocm_wheel_on_gpu.sh` there: the
+   wheel's kernels copy a KV block to host memory and back. The guest image
+   ships CPython 3.14, so this is the cp314 wheel. The emulation is
+   functional and says nothing about speed.
+
+The source and the scripts are the branch's. The workflow file, the plan
+script and the guest definition are those of the commit the run is started
+at.
+
+A branch that lacks one of the files the build runs cannot build ROCm wheels.
+It is skipped with a notice that names the files, and the run succeeds. The
+wheels branch is the exception: the run fails. The files are `BUILD_FILES` in
+[`amd_wheel_plan.py`](../scripts/amd_wheel_plan.py). One of them,
+`rocm_wheel_smoke_requirements.txt`, is not part of upstream's wheel-build
+change: it arrives with the emulated-GPU change. A branch that holds the
+wheel build alone is therefore skipped as well.
+
+A branch that has every build file but not `test_rocm_wheel_on_gpu.sh`, or
+that builds no cp314 wheel, is built and import-tested, and the guest is not
+booted.
+
+A branch name has to be plain to be built: parts of letters, digits, `.`, `_`
+and `-`, each starting with a letter or a digit, joined by `/`. The name
+becomes part of artifact names and of shell commands, and a run given any
+other name fails in its first job.
+
+A pin has to be a string in YAML, as every pin of the wheels branch is: a
+number, a flag or an empty value has to be quoted. GitHub Actions and the
+plan script render the other YAML types differently, so the plan refuses
+them instead of handing the build a value its own runs would not get.
+
+The wheels are versioned `X.Y.(Z+1).devN+<local>`. `X.Y.Z` is upstream's
+newest stable release tag, read from `LMCache/LMCache` when the run starts,
+so a fork build sorts after that release and before the next one. `N` is `0`
+unless the run is given a `version-suffix`. `<local>` is the label the
+branch's workflow gives the wheel, today `rocm10.2.0.torch2.15`.
+
+The build image is the one the branch's workflow names, `ubuntu:24.04` today.
+The fork has no registry login, and each registry that serves that image
+turns away anonymous pulls from hosted runners at times: Docker Hub did on
+2026-12-16 and Amazon ECR Public on 2026-12-22. So the build tries Google's
+mirror of Docker Hub, Docker's copy on ECR Public and Docker Hub itself in
+turn, for three rounds at most, and runs the first copy it gets. The three
+serve the same image. The guest job still makes one anonymous pull from
+Docker Hub that has no such fallback: qemu-tool builds a small helper image
+from `alpine` on the runner.
+
+Every branch this workflow builds is trusted as much as `dev-amd`: the build
+runs the branch's own scripts. It has no secret and a read-only token, but
+only start a run on a branch whose contents you would merge.
 
 ## Repository settings
 
@@ -78,3 +164,31 @@ Most of upstream's pull-request workflows start only for a pull request into
 `code_quality_checks.yml` starts for any base branch and does run: a pull
 request into `dev-amd` has to pass the same `pre-commit` hooks as one to
 upstream.
+
+## Pull requests into `dev-amd`
+
+A pull request that changes anything under `.github/amd/` or a workflow named
+`amd-*.yml` starts `AMD CI Tests`
+([`amd-ci-tests.yml`](../../workflows/amd-ci-tests.yml)): the unit tests under
+`.github/amd/tests` and `actionlint` over the fork's workflows. It builds no
+wheel.
+
+A pull request that changes `amd-rocm-wheels.yml`, the plan script or
+`wheels-branch.txt` also starts `AMD ROCm Wheels`. The pull request holds no
+wheel build of its own, so the workflow builds the wheels branch and tests it
+with the pull request's workflow file, plan script and guest definition. A
+change to the CI is tried end to end this way before it is merged.
+
+A change to LMCache itself does not start `AMD ROCm Wheels`: the workflow is
+on `dev-amd` only, so neither a push to a `for-upstream/` branch nor a pull
+request into one runs it.
+
+## Running one branch by hand
+
+```bash
+gh workflow run amd-rocm-wheels.yml -f ref=<branch with the change>
+```
+
+Both inputs are optional. Without `ref` the workflow builds the wheels
+branch; `version-suffix`, as `.devN`, replaces the `.dev0` of the version.
+GitHub offers the workflow once its file is on the default branch.
