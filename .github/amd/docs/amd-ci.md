@@ -33,15 +33,26 @@ and the next night opens the same pull request again.
 ### The wheels branch
 
 [`.github/amd/wheels-branch.txt`](../wheels-branch.txt) names one branch,
-today `for-upstream/ci/rocm-emulated-gpu-test`. It is the branch that
-`AMD ROCm Wheels` builds when it is given no ref, which is what a pull request
-into `dev-amd` does, and that the nightly always builds. It has to be able to
-build ROCm wheels: a run that finds it cannot fails instead of skipping it,
-whether the run was given no ref or this branch by name.
+today `for-upstream/ci/rocm-emulated-gpu-test`. It is the branch:
+
+- whose nightly wheels are published, when it passed;
+- that the nightly always builds;
+- that `AMD ROCm Wheels` builds when it is given no ref, which is what a pull
+  request into `dev-amd` does.
+
+It has to be able to build ROCm wheels: a run that finds it cannot fails
+instead of skipping it, whether the run was given no ref or this branch by
+name.
 
 To change it, put the other branch's name in the file by pull request into
 `dev-amd`. The name becomes `dev` once upstream has both changes this branch
-holds: the ROCm 10.2 wheel build and the emulated-GPU test.
+holds: the ROCm 10.2 wheel build and the emulated-GPU test. The nightly
+wheels are then built from upstream's `dev` of that night.
+
+Only one branch is published. A second `for-upstream/` branch is built and
+tested by the nightly on its own, so its wheels do not contain the wheels
+branch's change and are not published. To publish two changes together, put
+both on the wheels branch.
 
 ## Setting the fork up
 
@@ -143,11 +154,16 @@ button. Its jobs:
 3. **Wheels branch.** One call of `AMD ROCm Wheels` on the wheels branch.
 4. **`<branch>`.** One call of `AMD ROCm Wheels` on each other branch the list
    selects.
+5. **Publish the nightly wheels.** On a scheduled run in which the wheels
+   branch passed, puts that night's wheels on the
+   [nightly pre-release](#the-nightly-wheels) and removes the previous
+   night's.
 
-Every branch is built as it is that night: upstream's `dev` plus that
-branch's one change. Nothing merges two branches into one build. The builds
-do not wait for the sync, and run whether or not it worked and whether or not
-the sync pull request has been merged.
+Every branch is built as it is that night. The nightly does not rebase a
+branch or merge `dev` into it, so a wheel holds upstream's `dev` as of the
+branch's own base, plus the branch's change. Nothing merges two branches into
+one build. The builds do not wait for the sync, and run whether or not it
+worked and whether or not the sync pull request has been merged.
 
 All wheels of one night carry one version, `X.Y.(Z+1).dev<YYYYMMDD>+<local>`,
 with the UTC date the run started.
@@ -158,6 +174,51 @@ skipped with a notice and does not fail the run. That is `dev` today:
 upstream has neither the ROCm 10.2 wheel build nor the emulated-GPU test, and
 the plan needs a file from each. The skip ends by itself once upstream has
 both.
+
+### The nightly wheels
+
+The wheels branch's wheels go out as a GitHub pre-release, not to PyPI. The
+release is named after the wheel variant, `nightly-<local>`, today
+[`nightly-rocm10.2.0.torch2.15`](https://github.com/AMD-Ecosystem/LMCache/releases/tag/nightly-rocm10.2.0.torch2.15).
+Upstream publishes its own nightly variants the same way: one pre-release per
+variant, installed with `--find-links` from its assets. The release notes
+give the two commands that install a wheel: AMD's PyTorch from AMD's index,
+then the wheel by its exact version.
+
+[`amd_publish_nightly.sh`](../scripts/amd_publish_nightly.sh) does the
+publishing. The first night creates the release. Each later night uploads its
+wheels, rewrites the title and the notes, and only then removes the wheels of
+earlier nights. A wheel is uploaded once and never replaced. The release is
+therefore never without wheels, it holds one night once a publication has
+finished, and a publication that fails part-way leaves the previous night's
+wheels in place. The script refuses a wheel that is not of the night's
+version.
+
+A version is published once. Publishing the same version again, which a
+second run with `-f publish=true` on one UTC day does, replaces none of its
+wheels, whatever commit that run built. It only completes a publication that
+was cut short: it uploads a wheel that is missing and removes the wheels of
+earlier nights. To publish other wheels under that day's version, delete its
+wheels from the release by hand first.
+
+The title and the notes are written whenever a wheel is uploaded, and also
+when every wheel is there but the notes do not name the version; notes that
+name it are otherwise left as they are. Notes describe the run that wrote
+them. If the wheels branch moved between two runs on one day, they can
+therefore name a later commit than the one the wheels on the release were
+built from.
+
+A night in which the wheels branch does not pass publishes nothing, and the
+previous night's wheels stay. A run started by hand publishes only with
+`-f publish=true`. A wheels branch whose workflow gives the wheel another
+local version label publishes under a release of that name; the old release
+stays until someone deletes it.
+
+The release's tag is only its handle. It stays on the commit of `dev-amd` at
+which the release was first created, not on the commit the wheels were built
+from, which the notes name. The workflow's token cannot put it there: GitHub
+lets no workflow token create a tag on a commit whose workflow files differ
+from the default branch's, and the wheels branch carries its own.
 
 ### The sync pull request
 
@@ -212,7 +273,8 @@ is the organisation, limited to this repository, with:
 Without the secret the sync job warns and does nothing, and everything else
 still runs. The token expires; the sync then fails until the secret is
 replaced. The sync job is the only user of the secret. Everything else runs
-with the workflow's own token, which is read-only.
+with the workflow's own token, which is read-only except in the publish job:
+that one has `contents: write`, to create the pre-release and to change it.
 
 An upstream workflow with a schedule runs from the default branch of any
 repository in which it is enabled, and most have no check for the repository
@@ -295,6 +357,7 @@ gh workflow run amd-nightly.yml -f branches="for-upstream/<name> dev"
 
 `branches` is a list separated by spaces and replaces `nightly-branches.txt`
 for that run. The wheels branch is built as well, whatever the list holds.
-Add `-f skip-sync=true` to leave upstream alone.
+Add `-f skip-sync=true` to leave upstream alone, and `-f publish=true` to
+publish the wheels branch's wheels as a scheduled run does.
 
 GitHub offers a workflow this way once its file is on the default branch.

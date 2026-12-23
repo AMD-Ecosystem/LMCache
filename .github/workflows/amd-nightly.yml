@@ -7,8 +7,10 @@ name: AMD Nightly
 #  - brings upstream's new commits to the `dev` mirror and offers them to
 #    dev-amd as a pull request, which a maintainer merges;
 #  - builds and tests the ROCm wheels of the wheels branch and of every other
-#    branch listed in .github/amd/nightly-branches.txt, each as upstream's
-#    `dev` plus that one change.
+#    branch listed in .github/amd/nightly-branches.txt, each as it is that
+#    night;
+#  - publishes the wheels of the wheels branch, when it passed, as a GitHub
+#    pre-release.
 
 on:
     # After upstream's own nightly, which starts at 07:30 UTC.
@@ -24,6 +26,10 @@ on:
                 default: ""
             skip-sync:
                 description: Leave upstream alone and only build.
+                type: boolean
+                default: false
+            publish:
+                description: Publish the wheels branch's wheels, as a scheduled run does.
                 type: boolean
                 default: false
 
@@ -178,3 +184,46 @@ jobs:
         with:
             ref: ${{ matrix.branch }}
             version-suffix: ${{ needs.select.outputs.version-suffix }}
+
+    # The wheels branch's wheels, from a night it passed, go on one pre-release
+    # per wheel variant and replace the previous night's there. Nothing goes
+    # to PyPI. A run started by hand publishes only when asked, so that trying
+    # a branch does not replace the nightly.
+    publish:
+        name: Publish the nightly wheels
+        needs: [select, wheels]
+        if: github.event_name == 'schedule' || inputs.publish
+        runs-on: ubuntu-24.04
+        timeout-minutes: 15
+        permissions:
+            contents: write
+        steps:
+            - name: Harden Runner
+              uses: step-security/harden-runner@20cf305ff2072d973412fa9b1e3a4f227bda3c76 # v2.14.0
+              with:
+                  egress-policy: audit
+
+            - name: Checkout code
+              uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+              with:
+                  persist-credentials: false
+
+            # "+" ends the slug in an artifact name, so this matches the
+            # wheels branch's artifacts and no other branch's.
+            - name: Fetch the wheels
+              uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+              with:
+                  pattern: amd-rocm-wheels+${{ needs.wheels.outputs.slug }}+*
+                  path: dist
+                  merge-multiple: true
+
+            - name: Put tonight's wheels on the nightly pre-release
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  VERSION: ${{ needs.wheels.outputs.version }}
+                  BRANCH: ${{ needs.select.outputs.wheels-branch }}
+                  SHA: ${{ needs.wheels.outputs.sha }}
+                  TORCH_SPEC: ${{ fromJSON(needs.wheels.outputs.pins).TORCH_ROCM_SPEC }}
+                  TORCH_INDEX: ${{ fromJSON(needs.wheels.outputs.pins).ROCM_WHEEL_INDEX }}
+                  GPU_TARGETS: ${{ fromJSON(needs.wheels.outputs.pins).PYTORCH_ROCM_ARCH }}
+              run: .github/amd/scripts/amd_publish_nightly.sh dist
