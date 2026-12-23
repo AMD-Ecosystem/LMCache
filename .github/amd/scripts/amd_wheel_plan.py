@@ -60,23 +60,54 @@ class PlanError(ValueError):
     """A value this script refuses, with a message for the run's log."""
 
 
-class _ActionsLoader(yaml.SafeLoader):
-    """A safe loader that also types the numbers only GitHub Actions types.
+# Every plain scalar that the YAML 1.2 core schema, which GitHub Actions
+# follows, reads as null, a boolean or a number (section 10.3.2 of the spec).
+_CORE_SCHEMA_TYPED = re.compile(
+    r"""(?:
+      |~|null|Null|NULL
+      |true|True|TRUE|false|False|FALSE
+      |[-+]?[0-9]+|0o[0-7]+|0x[0-9a-fA-F]+
+      |[-+]?(?:\.[0-9]+|[0-9]+(?:\.[0-9]*)?)(?:[eE][-+]?[0-9]+)?
+      |[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN)
+    )""",
+    re.VERBOSE,
+)
 
-    PyYAML follows YAML 1.1 and GitHub Actions the 1.2 core schema. The two
-    plain forms below are numbers to Actions and strings to PyYAML, so the
-    check that a pin is a string would let them through.
+_TYPED_TAG = "tag:amd-wheel-plan,2026:typed"
+
+
+class _Typed:
+    """A plain scalar that GitHub Actions does not read as a string."""
+
+    def __init__(self, text: str) -> None:
+        self._text = text
+
+    def __repr__(self) -> str:
+        return self._text
+
+
+class _ActionsLoader(yaml.SafeLoader):
+    """A safe loader for which a string is a string to GitHub Actions too.
+
+    PyYAML follows YAML 1.1 and GitHub Actions the 1.2 core schema, so each
+    reads some plain scalars as a number that the other reads as a string.
+    This loader keeps PyYAML's own typing and gives a plain scalar that only
+    the core schema types a value that is not a string either.
     """
 
+    def resolve(self, kind: type, value: str, implicit: tuple[bool, bool]) -> str:
+        """Return the tag of a node, as PyYAML's resolver does."""
+        tag: str = super().resolve(kind, value, implicit)
+        typed_by_actions = (
+            kind is yaml.ScalarNode
+            and implicit[0]
+            and tag == "tag:yaml.org,2002:str"
+            and _CORE_SCHEMA_TYPED.fullmatch(value) is not None
+        )
+        return _TYPED_TAG if typed_by_actions else tag
 
-_ActionsLoader.add_implicit_resolver(
-    "tag:yaml.org,2002:float",
-    re.compile(r"^[-+]?(\.[0-9]+|[0-9]+(\.[0-9]*)?)[eE][-+]?[0-9]+$"),
-    list("-+0123456789."),
-)
-_ActionsLoader.add_implicit_resolver(
-    "tag:yaml.org,2002:int", re.compile(r"^0o[0-7]+$"), ["0"]
-)
+
+_ActionsLoader.add_constructor(_TYPED_TAG, lambda loader, node: _Typed(node.value))
 
 
 @dataclass(frozen=True)
