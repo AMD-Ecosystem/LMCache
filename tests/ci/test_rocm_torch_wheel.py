@@ -4,7 +4,7 @@
 Covers .github/scripts/validate_rocm_torch_wheel.py, the offload-arch check
 in .github/scripts/rocm_wheel_common.sh, and the workflows that use them.
 
-Run without loading the torch-dependent tests/conftest.py:
+Run without loading tests/conftest.py:
     uv run --no-sync --python 3.12 python -m pytest -q \
         --confcutdir=tests/ci tests/ci/test_rocm_torch_wheel.py
 """
@@ -12,6 +12,7 @@ Run without loading the torch-dependent tests/conftest.py:
 # Standard
 from pathlib import Path
 from typing import Any
+import ast
 import os
 import re
 import stat
@@ -23,11 +24,17 @@ import zipfile
 import pytest
 import yaml
 
+# First Party
+from tests.import_utils import lmcache_path
+
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = ROOT / ".github/scripts"
 VALIDATOR = SCRIPTS / "validate_rocm_torch_wheel.py"
 TORCH210_WORKFLOW = ".github/workflows/build_rocm_torch210_artifacts.yml"
 TORCH215_WORKFLOW = ".github/workflows/build_rocm_torch215_artifacts.yml"
+
+# Compiled when a wheel is built, so a source tree does not have them.
+NATIVE_EXTENSIONS = {"lmcache.cuda_ops", "lmcache.lmcache_native"}
 
 # The torch build the stub below reports, as the validator's expectations.
 ABI = {
@@ -102,6 +109,29 @@ def test_validator_has_no_built_in_expectation(tmp_path: Path, name: str) -> Non
     assert name in result.stderr
 
 
+def test_validator_imports_only_modules_the_package_has() -> None:
+    """Every LMCache module the validator imports is in the package.
+
+    The validator's GPU check does not run in the unit tests, so a change that
+    removes a module it imports would otherwise pass them.
+    """
+    imported: set[str] = set()
+    for node in ast.walk(ast.parse(VALIDATOR.read_text())):
+        if isinstance(node, ast.ImportFrom) and node.module:
+            imported.add(node.module)
+        elif isinstance(node, ast.Import):
+            imported.update(alias.name for alias in node.names)
+    modules = {m for m in imported if m.startswith("lmcache.")} - NATIVE_EXTENSIONS
+
+    assert modules
+    for module in sorted(modules):
+        parts = module.split(".")[1:]
+        assert (
+            lmcache_path(*parts, "__init__.py").is_file()
+            or lmcache_path(*parts).with_suffix(".py").is_file()
+        ), module
+
+
 @pytest.mark.parametrize(
     ("expected_arches", "passes"),
     [("gfx942;gfx950", True), ("gfx942;gfx1250", False)],
@@ -128,7 +158,13 @@ def test_offload_arch_check_uses_the_named_objdump(
             str(wheel),
             expected_arches,
         ],
-        env={**os.environ, "ROCM_LLVM_OBJDUMP": str(objdump)},
+        env={
+            **os.environ,
+            "ROCM_LLVM_OBJDUMP": str(objdump),
+            # The check unpacks the wheel in a mktemp directory, and leaves
+            # it behind when it fails.
+            "TMPDIR": str(tmp_path),
+        },
         capture_output=True,
         text=True,
     )

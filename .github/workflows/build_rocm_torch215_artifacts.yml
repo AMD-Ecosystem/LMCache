@@ -9,7 +9,7 @@ name: Build ROCm Torch 2.15 Artifacts
 # index, then smoke-tested in a second container that holds only what
 # `pip install torch` gives a user.
 #
-# Built on `full` PRs only; no release publishes this wheel yet.
+# Built on `full` PRs and on manual dispatch. No release publishes it yet.
 
 on:
     workflow_call:
